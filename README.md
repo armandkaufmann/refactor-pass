@@ -62,6 +62,26 @@ In Windows PowerShell:
 irm https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py | python -
 ```
 
+To read the installer before it runs, download it instead:
+
+```bash
+curl -fsSL -o install.py https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py
+```
+
+```powershell
+irm https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py -OutFile install.py
+```
+
+It's one file, with Python's standard library only. It runs git, and no
+other program, to fetch the skill into a temporary folder it then removes,
+and otherwise writes only in the skills folders it installs in. Then run
+`python3 install.py` (`python install.py` in PowerShell), with `--dry-run`
+first. To pin the skill, add `--ref` and a full commit or a tag from the
+[releases](https://github.com/armandkaufmann/refactor-pass/releases): a
+tag names a version, a full commit is the pin that can't be moved. The
+installer that runs is still the file you read, and `update` without
+`--ref` moves the copy to the latest release.
+
 It looks for the agents below by their folders in your home, installs the
 latest release once in each skills folder they read (one copy serves every
 agent that shares a folder), and prints what it did and where. If it finds
