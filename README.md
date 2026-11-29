@@ -87,7 +87,7 @@ latest release once in each skills folder they read (one copy serves every
 agent that shares a folder), and prints what it did and where. If it finds
 none, it installs nothing and lists the choices. Flags go after the `-`,
 as in `| python3 - --agent claude-code`, or after `install.py` when you run
-it from a clone; `--dry-run` prints what it would do, and `--help` lists
+it as a file; `--dry-run` prints what it would do, and `--help` lists
 the rest.
 
 - `--agent NAME` (repeatable): install for these agents, found or not.
@@ -115,14 +115,14 @@ in `curl -fsSL .../install.py | python3 - update`:
 The latest release is the highest `vMAJOR.MINOR.PATCH` tag. If a source
 given with `--source` has none, it installs that source's default branch
 and says so, and `update` moves it to the first release tagged there. Each
-copy holds a small `.install.json` with its source,
-version and a hash of each file, which these commands read (a checkout's
-CRLF line ends don't count as an edit). A copy whose files were edited
-since, or that holds files it didn't install, is left alone unless you add
-`--force`. A folder it didn't make, one whose `.install.json` it can't
-trust (as one naming a file outside the copy), a git clone and a link are
-always left alone. A new copy is built beside the old one and swapped
-in, so a failed run leaves the old copy whole.
+copy holds a small `.install.json` with its source, version and a hash of
+each file, which these commands read (a checkout's CRLF line ends don't
+count as an edit). A copy whose files were edited since, or that holds
+files it didn't install, is left alone unless you add `--force`. A folder
+it didn't make, one whose `.install.json` it can't trust (as one naming a
+file outside the copy), a git clone and a link are always left alone. A
+new copy is built beside the old one and swapped in, so a failed run
+leaves the old copy whole.
 
 Where each agent reads skills, from its own documentation:
 
