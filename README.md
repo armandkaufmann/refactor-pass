@@ -112,9 +112,10 @@ in `curl -fsSL .../install.py | python3 - update`:
 - `check`: prints each copy's version against the latest, changing nothing.
 - `uninstall`: removes the copies it made, only the files it installed.
 
-The latest release is the highest `vMAJOR.MINOR.PATCH` tag; until there is
-one, it installs the default branch and says so, and `update` moves it to
-the first release. Each copy holds a small `.install.json` with its source,
+The latest release is the highest `vMAJOR.MINOR.PATCH` tag. If a source
+given with `--source` has none, it installs that source's default branch
+and says so, and `update` moves it to the first release tagged there. Each
+copy holds a small `.install.json` with its source,
 version and a hash of each file, which these commands read (a checkout's
 CRLF line ends don't count as an edit). A copy whose files were edited
 since, or that holds files it didn't install, is left alone unless you add
