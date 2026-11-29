@@ -62,12 +62,32 @@ In Windows PowerShell:
 irm https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py | python -
 ```
 
+To read the installer before it runs, download it instead:
+
+```bash
+curl -fsSL -o install.py https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py
+```
+
+```powershell
+irm https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py -OutFile install.py
+```
+
+It's one file, with Python's standard library only. It runs git, and no
+other program, to fetch the skill into a temporary folder it then removes,
+and otherwise writes only in the skills folders it installs in. Then run
+`python3 install.py` (`python install.py` in PowerShell), with `--dry-run`
+first. To pin the skill, add `--ref` and a full commit or a tag from the
+[releases](https://github.com/armandkaufmann/refactor-pass/releases): a
+tag names a version, a full commit is the pin that can't be moved. The
+installer that runs is still the file you read, and `update` without
+`--ref` moves the copy to the latest release.
+
 It looks for the agents below by their folders in your home, installs the
 latest release once in each skills folder they read (one copy serves every
 agent that shares a folder), and prints what it did and where. If it finds
 none, it installs nothing and lists the choices. Flags go after the `-`,
 as in `| python3 - --agent claude-code`, or after `install.py` when you run
-it from a clone; `--dry-run` prints what it would do, and `--help` lists
+it as a file; `--dry-run` prints what it would do, and `--help` lists
 the rest.
 
 - `--agent NAME` (repeatable): install for these agents, found or not.
@@ -92,16 +112,17 @@ in `curl -fsSL .../install.py | python3 - update`:
 - `check`: prints each copy's version against the latest, changing nothing.
 - `uninstall`: removes the copies it made, only the files it installed.
 
-The latest release is the highest `vMAJOR.MINOR.PATCH` tag; until there is
-one, it installs the default branch and says so, and `update` moves it to
-the first release. Each copy holds a small `.install.json` with its source,
-version and a hash of each file, which these commands read (a checkout's
-CRLF line ends don't count as an edit). A copy whose files were edited
-since, or that holds files it didn't install, is left alone unless you add
-`--force`. A folder it didn't make, one whose `.install.json` it can't
-trust (as one naming a file outside the copy), a git clone and a link are
-always left alone. A new copy is built beside the old one and swapped
-in, so a failed run leaves the old copy whole.
+The latest release is the highest `vMAJOR.MINOR.PATCH` tag. If a source
+given with `--source` has none, it installs that source's default branch
+and says so, and `update` moves it to the first release tagged there. Each
+copy holds a small `.install.json` with its source, version and a hash of
+each file, which these commands read (a checkout's CRLF line ends don't
+count as an edit). A copy whose files were edited since, or that holds
+files it didn't install, is left alone unless you add `--force`. A folder
+it didn't make, one whose `.install.json` it can't trust (as one naming a
+file outside the copy), a git clone and a link are always left alone. A
+new copy is built beside the old one and swapped in, so a failed run
+leaves the old copy whole.
 
 Where each agent reads skills, from its own documentation:
 

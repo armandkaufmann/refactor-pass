@@ -292,7 +292,7 @@ class NothingAboutTheSuite(unittest.TestCase):
                     size = len(f.read().replace(b"\r\n", b"\n"))
                 total += size
                 biggest = max(biggest, (size, name))
-        self.assertLess(total, 848700)
+        self.assertLess(total, 849500)
         self.assertLess(biggest[0], 60 * 1024, biggest[1])
 
     def test_a_copy_by_hand_takes_only_the_skill(self):
@@ -305,7 +305,8 @@ class NothingAboutTheSuite(unittest.TestCase):
 
 
 class Install(unittest.TestCase):
-    """The README's install part against install.py: the one-line installs, and the table of agents."""
+    """The README's install part against install.py: the one-line installs, the download, the releases link, and
+    the table of agents."""
 
     def setUp(self):
         self.readme = read(os.path.join(ROOT, "README.md"))
@@ -315,6 +316,20 @@ class Install(unittest.TestCase):
         url = "https://raw.githubusercontent.com/armandkaufmann/refactor-pass/main/install.py"
         self.assertIn("curl -fsSL %s | python3 -" % url, self.install)
         self.assertIn("irm %s | python -" % url, self.install)
+
+    def test_the_download_to_read_first(self):
+        # From the address the one-line installs pipe, to the file then run.
+        piped = re.findall(r"(?m)^curl -fsSL (\S+) \| python3 -$", self.install)
+        piped += re.findall(r"(?m)^irm (\S+) \| python -$", self.install)
+        saved = re.findall(r"(?m)^curl -fsSL -o install\.py (\S+)$", self.install)
+        saved += re.findall(r"(?m)^irm (\S+) -OutFile install\.py$", self.install)
+        self.assertEqual(saved, piped)
+        self.assertIn("`python3 install.py` (`python install.py` in PowerShell)", self.install)
+
+    def test_the_releases_link_is_the_installers_source(self):
+        import runpy
+        source = runpy.run_path(os.path.join(ROOT, "install.py"))["SOURCE"]
+        self.assertEqual(re.findall(r"\]\(([^)]*/releases[^)]*)\)", self.install), [source + "/releases"])
 
     def test_the_installer_is_ascii(self):
         # Piped, it passes through the shell as text: Windows PowerShell 5.1 pipes ASCII to a program by default.
