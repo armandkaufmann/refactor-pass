@@ -79,8 +79,8 @@ def anchors(path):
 
 
 def figures(text):
-    """A text's figures as written: each "N of M", percentage, sum in dollars and other number."""
-    return set(re.findall(r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?: of \d+(?:,\d{3})*)?%?", text))
+    """A text's figures as written: each "N of M", percentage, sum in dollars, ratio as x1.45 and other number."""
+    return set(re.findall(r"[x$]?\d+(?:,\d{3})*(?:\.\d+)?(?: of \d+(?:,\d{3})*)?%?", text))
 
 
 class Help(unittest.TestCase):
