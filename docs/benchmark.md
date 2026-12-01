@@ -1,7 +1,11 @@
 # The benchmark: refactor-pass against a plain ask
 
 Run on 2026-11-29 and written up on 2026-11-30, with the skill files of
-refactor-pass v1.7.0 (v1.7.1's skill files are the same). The README's
+refactor-pass v1.7.0 (v1.7.1's skill files are the same). A sixth measure,
+[what the cited code went on to cost](#6-what-the-cited-code-went-on-to-cost-added-later),
+was added on 2026-11-30, after the scoring results were known, and run on
+six more repos on 2026-11-30 and 2026-12-01; it was written up on
+2026-12-01. The README's
 [Why use it](../README.md#why-use-it) is the short version; this page holds
 what you need to judge it.
 
@@ -22,6 +26,7 @@ models.
 **Repos.** Four public projects, each cut at its last commit before
 2025-01-01, at the end of 2024, with nothing after the cut in the copy the
 agent saw. Their later history was read up to 2026-11-28, about 23 months.
+Measure 6, added later, also uses six more repos, listed with it.
 
 | Project | Language | Cut |
 | - | - | - |
@@ -201,9 +206,13 @@ Both fixed in advance, in the written protocol:
   with the fourth level; otherwise the arms are "not separated". Nothing
   finer is claimed from two passes per arm per repo.
 
+Measure 6 was added after the scoring results were known. It is not read
+by this rule: it is given as counts of the ten repos it covers.
+
 ## Results
 
-Two passes per repo per arm, unless a line says otherwise.
+Measures 1 to 5 are on the four repos, with two passes per repo per arm
+unless a line says otherwise. Measure 6, added later, is on ten.
 
 ### 1. The first five recommendations (the primary measure)
 
@@ -294,9 +303,136 @@ healthchecks 19 of 47 and 2 of 7, lobsters 21 of 35 and 1 of 2, uptime-kuma
 | Time | 5 to 8 minutes | 12 to 16 minutes |
 | List length (mean) | 33 findings, 105 claims | 21 checklist items (16 refactors and fixes), 34 claims |
 
-### What each measure came to under the rule
+### 6. What the cited code went on to cost (added later)
 
-| Measure | Under the rule |
+This measure was **not** in the protocol fixed before the run. It was added
+on 2026-11-30, after the scoring results were known, because "the
+maintainers later did it" is a weak test of a refactor. It asks of every
+refactor claim, whether or not anyone acted on it: did the code it points
+at go on to cost the team work? It needs no scorer, only git.
+
+**How it's counted.** For every refactor claim that cites lines (a path and
+line range at the cut), those lines are followed forward from the cut
+through the repo's later first-parent history: each later commit's hunks
+move, grow or shrink the region, and a commit that changes lines inside it
+counts as a later change to it. A claim citing several places counts each
+later commit once. Counted per claim: the later commits that changed the
+cited lines; those whose subject reads as a fix (by the skill's own heatmap
+reading of subjects); and, for a claim citing several places, the commits
+that changed two or more of them at once. Each claim is set against 100
+random placements of the same shape (as many regions, of the same lengths),
+anywhere in the repo's code (files of the extensions the claims cite) and
+within the same files. "x1.45 of random" means the claims' cited code took
+1.45 times the later changes of random code of the same shape. Where the
+maintainers later did the refactor, the commit that did it is not counted
+(on the first four repos, where that is known). Refactor claims without
+cited lines are left out: measured are 805 of the plain ask's refactor
+recommendations and 109 of the skill's, plus 52 of the skill's "later"
+items.
+
+**Checks.** On 600 random regions in the first four repos, none that the
+tracking called untouched had changed according to `git blame --reverse`;
+and a recount of two repos with no caching gave the same counts.
+
+**Six more repos.** The measure was first run on the four benchmark repos.
+To see whether one repo was carrying the result, six more were added on
+2026-11-30 and 2026-12-01, with one pass per arm each, and the same agent,
+model, prompts, flags and skill files as the first four. They were chosen
+by a rule fixed before any of their passes ran: from an ordered list of
+candidates, keep the first that had 15,000 to 150,000 lines in their main
+languages at the cut, at least 500 commits before it, at least 300
+first-parent commits after it and a commit in the last 120 days, with at
+most two per main language. Two candidates were dropped by the rule for
+too few commits after the cut. Eight were chosen; on two of them (ntfy and
+koel) the skill's pass was cut off by the account's usage limit and was not
+rerun, so six were measured. Each was cut at its last first-parent commit
+before 2025-01-01, and its later history read up to 2026-11-30:
+
+| Project | Language | Cut |
+| - | - | - |
+| navidrome/navidrome | Go | `acce3c97d5dcf22a005a46d855bb1763a8bb8b66` |
+| actualbudget/actual | TypeScript | `da613ab6738f8a4c0a0f62dedc6fef87a29e4f28` |
+| atuinsh/atuin | Rust | `f40fb1796f20c9c02b36e794fadd73786acc8da7` |
+| mealie-recipes/mealie | Python | `825914a4bd1d0f32959d401c57fb56490516838a` |
+| Kareadita/Kavita | C# | `6ae9cbf4aa9be398d096547e1e024198c1df6bec` |
+| gethomepage/homepage | JavaScript | `b2158b09219cd0e5f202ddc83db350cec69d751a` |
+
+On the six, the plain ask gave 185 findings (641 claims, 370 of them
+refactor claims), and the skill 148 checklist items (251 claims, 104
+refactor claims). Cost per pass: plain mean $6.22 ($3.97 to $10.40), skill
+mean $11.09 ($7.42 to $15.97). These six were **not scored** by the blind
+scorers, so measures 1 to 5 remain four repos. This measure covers ten: the
+first four with two passes per arm, the six with one.
+
+**Results**, for refactor recommendations with cited lines, plain / skill
+in each cell:
+
+| Repo | Claims | Later changes per claim | Against random code | Against random lines of the same files | Later fixes, against random code | Several places: changed together, against random places in the same files |
+| - | - | - | - | - | - | - |
+| miniflux | 95 / 15 | 5.9 / 4.7 | 0.71 / 0.96 | 0.78 / 0.75 | 0.95 / 0.85 | 1.14 / 2.08 |
+| healthchecks | 105 / 7 | 2.5 / 5.0 | 1.34 / 1.63 | 0.76 / 0.81 | 0.75 / 0.00 | 2.21 / 0.21 |
+| lobsters | 123 / 13 | 2.4 / 2.7 | 0.50 / 0.55 | 0.59 / 0.70 | 0.59 / 0.13 | 1.33 / 0.95 |
+| uptime-kuma | 124 / 13 | 5.0 / 20.5 | 1.17 / 2.92 | 0.89 / 1.27 | 1.16 / 3.19 | 1.54 / 1.88 |
+| navidrome | 66 / 10 | 4.0 / 6.8 | 0.66 / 1.16 | 0.69 / 1.01 | 0.73 / 1.21 | 1.35 / 1.64 |
+| actual | 64 / 14 | 5.8 / 11.1 | 0.63 / 1.23 | 0.65 / 0.85 | 0.95 / 1.75 | 0.89 / 1.60 |
+| atuin | 56 / 10 | 7.5 / 9.5 | 0.80 / 1.07 | 0.80 / 0.99 | 1.02 / 0.77 | 1.55 / 3.31 |
+| mealie | 52 / 9 | 3.1 / 9.2 | 0.54 / 1.43 | 0.69 / 0.90 | 0.63 / 1.61 | 1.09 / 1.68 |
+| Kavita | 70 / 9 | 4.4 / 6.6 | 1.56 / 1.63 | 0.64 / 0.62 | 1.09 / 1.75 | 1.05 / 0.89 |
+| homepage | 50 / 9 | 2.1 / 6.1 | 0.78 / 2.72 | 0.79 / 1.20 | 1.09 / 2.33 | 1.10 / 1.24 |
+| All ten | 805 / 109 | 4.2 / 8.5 | 0.79 / 1.45 | 0.73 / 0.94 | 0.89 / 1.56 | 1.25 / 1.63 |
+| Skill ahead on | | 9 of 10 | 10 of 10 | 8 of 10 | 6 of 10 | 7 of 10 |
+
+- Against random code, x0.79 for the plain ask and x1.45 for the skill:
+  claim for claim, the code the skill's refactor claims cite went on to
+  change about 1.8 times as much, and the code the plain ask's cite was, on
+  average, quieter than random code. The skill is ahead on all ten repos,
+  but on two of them (lobsters and Kavita) by 0.05 to 0.07, which is
+  nothing: so clearly ahead on eight, level on two, behind on none.
+- Kavita's code includes about 269,000 lines of generated database
+  migrations that rarely change, which lowers its random baseline; with
+  them left out of the random placements, both arms fall below random there
+  (0.55 / 0.60), in the same order.
+- Share of claims whose cited code was busier afterwards than the median
+  random placement: plain 42%, skill 60%.
+- Claims citing several places, with at least one later commit changing two
+  or more of them: plain 63%, skill 71%.
+- The first five recommendations only (97 plain claims, 62 skill): 0.77 /
+  1.66 against random code; the skill ahead on 8 of the 9 repos where its
+  first five held a refactor claim with cited lines.
+- Totals: a plain pass's refactor recommendations cited code that took 241
+  later changes in all (57.5 claims a pass), a skill pass's 66 (7.8 claims a
+  pass). The plain ask's lists are seven times as long in refactor claims,
+  and cover about 3.6 times as much later change.
+
+**The heat signal on its own.** The plain ask's 322 claims on files cold at
+the cut (at most 2 commits in the 200 before it) came to 0.57 of random,
+3.3 later changes a claim; its other 483 claims to 0.96 of random, 4.8 a
+claim. The cold ones were lower on all ten repos. Later fixes per claim
+were the same in both groups (0.8). The skill's recommendations, set
+against the items it files under "later", came to 1.45 of random (109
+claims) against 0.88 (52 claims), the recommendations higher on nine of ten
+repos.
+
+**What it shows, and what it doesn't.** The skill's refactor
+recommendations point at code that went on to change more, ahead or level
+on all ten repos, and the plain ask's at code quieter than random code.
+That edge is in which files it looks at, which is what its heatmap is for:
+within the files they cite, the skill's lines were about as busy as the
+rest of the file (0.94) and the plain ask's quieter (0.73), and code that
+was quiet before the cut did stay quieter (0.57 against 0.96). For later
+fixes the picture is not consistent (ahead on 6 of 10). It does not show
+that the refactors proposed would have helped: it measures whether the
+problem kept costing, not whether the cure works. Measures 1 to 4 still
+stand: refactor claims were adopted, or showed their predicted cost, about
+as often in both arms. And a plain pass still covers more later change in
+total, with a list seven times as long.
+
+### What each measure came to
+
+Measures 1 to 5 under the reading rule, on four repos; measure 6, added
+after it, as counts of the ten repos it covers, not under the rule.
+
+| Measure | Came to |
 | - | - |
 | First five: share of claims confirmed (the primary measure) | Skill ahead, on all four repos |
 | First five: items with a confirmed claim | Skill ahead, on all four repos |
@@ -307,6 +443,11 @@ healthchecks 19 of 47 and 2 of 7, lobsters 21 of 35 and 1 of 2, uptime-kuma
 | Whole list: confirmed claims a pass (estimated) | Plain ahead, on all four repos |
 | Whole list: share of claims confirmed (estimated) | Skill ahead, on all four repos |
 | Whole list: refactor claims borne out | Not separated |
+| 6: later changes to the cited code, against random code | Skill ahead on 10 of 10 repos: clearly on eight, level on two |
+| 6: later changes, against random lines of the same files | Skill ahead on 8 of 10 repos |
+| 6: later changes per claim | Skill ahead on 9 of 10 repos |
+| 6: later fixes, against random code | Skill ahead on 6 of 10 repos: not consistent |
+| 6: several places changed together | Skill ahead on 7 of 10 repos |
 
 ## What it shows, and what it doesn't
 
@@ -314,31 +455,50 @@ healthchecks 19 of 47 and 2 of 7, lobsters 21 of 35 and 1 of 2, uptime-kuma
    named first, fixed before the skill arm ran, and it held on all four
    repos.
 2. That lead comes from suspected bugs placed high on the list, not from
-   better refactors: refactor claims were confirmed and borne out about as
-   often in both arms.
+   refactors adopted more often: refactor claims were confirmed and borne
+   out about as often in both arms.
 3. The plain ask finds more: about twice as many later-fixed bugs and
    nearly three times as many confirmed claims a pass, at half the cost and
    time, in a list three times as long of which a smaller share holds up.
-4. The skill keeps to code that is changing; the plain ask spends a third
-   of its refactor claims on code that had not been changing.
-5. So: use the skill for a short, ranked list to act on and a checklist to
-   work through; use a plain ask (or both) when the aim is to sweep a
-   codebase for everything that might be wrong.
+   Its refactor claims, seven times as many, also cover more later change
+   in total (measure 6).
+4. The skill keeps to code that is changing, and its refactor
+   recommendations point at code that went on to change more: about 1.8
+   times as much as the plain ask's, claim for claim (x1.45 against x0.79
+   of random), ahead or level on all ten repos of measure 6, which was added
+   after the scoring results were known. The plain ask spends a third of
+   its refactor claims on code that had not been changing, and that code
+   did stay quieter. The edge is in which files the skill looks at. For
+   later fixes the picture is not consistent (ahead on 6 of 10). And it
+   does not show that the refactors proposed would have helped: measure 6
+   shows whether the problem kept costing, not whether the cure works.
+5. So: use the skill for a short, ranked list to act on, aimed at the code
+   that keeps changing, and a checklist to work through; use a plain ask
+   (or both) when the aim is to sweep a codebase for everything that might
+   be wrong.
 
 ## Limits
 
 - Not measured at all: the checklist page and working through it; later
   passes; the heatmap and the left-alone list as things to read; whether a
-  refactor the maintainers never did was worth doing.
+  refactor the maintainers never did was worth doing. Measure 6 shows
+  whether the code a refactor claim cites kept changing, not whether the
+  refactor would have helped.
 - "The maintainers later did it" is a fair test of a suspected bug and a
   weak one of a refactor, which a team may simply never get to. An
   unconfirmed claim is not a wrong one.
-- One model, one agent, four repos, two passes each per arm. The agents may
-  know something of these public projects after the cut from training,
-  which applies to both arms alike.
+- One model, one agent, four repos, two passes each per arm (measure 6:
+  ten repos, six of them with one pass per arm). The agents may know
+  something of these public projects after the cut from training, which
+  applies to both arms alike.
+- Measure 6 was added after the scoring results were known, not fixed in
+  advance, and is not read by the rule. Its six extra repos were not scored
+  and have one pass per arm, and two planned repos (ntfy and koel) were not
+  completed: the skill's pass was cut off by the account's usage limit and
+  not rerun.
 - The plain arm's lists had been read by the person running the benchmark,
   and the scorers' blinding was partial (see the checks above).
 - Scoring stopped early, so the whole-list figures are estimates.
 - This page gives counts only: no claim's text, no specific suspected bug,
-  and no file or line of the four projects. A claim that wasn't confirmed
+  and no file or line of the ten projects. A claim that wasn't confirmed
   may still describe something real, and these are other people's projects.
