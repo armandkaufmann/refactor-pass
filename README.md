@@ -45,6 +45,53 @@ fix.
   against what happened: for each finished refactor, what the next change
   of the kind it eased actually touched.
 
+## Why use it
+
+It's for a short, ranked list whose top is more often right, kept to code
+that is changing. A benchmark put it against the same agent asked "Please
+find any refactoring opportunities in the repo", and checked both lists
+against what each project's maintainers did next:
+
+| | Plain ask | refactor-pass |
+| - | - | - |
+| First five recommendations: claims confirmed | 20 of 98 (20%) | 25 of 75 (33%) |
+| First five recommendations: items with a confirmed claim | 13 of 40 | 21 of 40 |
+| Distinct later-fixed bugs found | 56 | 26 |
+| Share of the whole list's claims confirmed (estimated) | 21% | 30% |
+| Refactor claims whose files were all cold at the cut | 159 of 455 (35%) | 1 of 52 (2%) |
+| Later changes to the code a refactor claim cites, against random code of the same shape (ten repos) | x0.79 | x1.45 |
+| Cost at list prices (mean) and time, per pass | $4.16; 5 to 8 minutes | $8.84; 12 to 16 minutes |
+
+Confirmed: a later commit does what the claim says, judged from its diff
+by a scorer not told which list the claim came from. Four public repos cut
+at the end of 2024, checked against the 23 months after; 16 passes, two per
+repo per prompt; one model, Claude Opus, in Claude Code. The later-changes
+row, added after scoring, used ten repos: six more with one pass per arm.
+
+The skill's first five held up more often on all four repos, the measure
+fixed before its passes ran, though on two of them by one or two claims.
+That lead comes from suspected bugs ranked high: refactor claims were
+confirmed, or showed their cost later, about as often in both. But the
+code its refactor claims cite went on to change about 1.8 times as much as
+the plain ask's, claim for claim, ahead on eight of ten repos and level on
+two. The edge is in which files it looks at, and code cold at the cut did
+stay quieter. This shows the code kept changing, not that the refactors
+proposed would have helped.
+
+The plain ask finds more: about twice as many of the bugs the maintainers
+later fixed, nearly three times as many confirmed claims a pass
+(estimated), and refactor claims that cover more later change in all, at
+half the cost and time, in a list three times as long of which a smaller
+share holds up. So use the skill for a short list, aimed at the code that
+keeps changing, to act on and work through, and a plain ask, or both, to
+sweep a codebase for everything that might be wrong.
+
+Scoring stopped early, for its cost, with a verdict on 796 of 1,108
+claims: the first-five and bug figures are complete, the whole-list ones
+estimated. Not measured: the checklist and working through it, later
+passes, other agents or models. The [write-up](docs/benchmark.md) has the
+prompts, the scoring rule, every table by repo, and the limits.
+
 ## Install
 
 The skill is the `skills/refactor-pass` folder in this repo. The installer,
@@ -234,6 +281,8 @@ count and which are tests.
   - `scripts/`: the scripts above.
   - `assets/page.html`: the template for the checklist page.
 - `install.py`: the installer, which copies only `skills/refactor-pass`.
+- `docs/benchmark.md`: the benchmark behind [Why use it](#why-use-it), in
+  full.
 - `tests/`: the tests, for contributors (see [Tests](#tests)).
 - `.github/workflows/tests.yml`: runs the tests on every push.
 

@@ -78,6 +78,11 @@ def anchors(path):
     return found
 
 
+def figures(text):
+    """A text's figures as written: each "N of M", percentage, sum in dollars, ratio as x1.45 and other number."""
+    return set(re.findall(r"[x$]?\d+(?:,\d{3})*(?:\.\d+)?(?: of \d+(?:,\d{3})*)?%?", text))
+
+
 class Help(unittest.TestCase):
 
     @classmethod
@@ -176,7 +181,8 @@ class Skill(unittest.TestCase):
                     self.assertIn(notice, head)
 
     def test_links_and_anchors(self):
-        for path in markdown_files():
+        # The benchmark's write-up too, though not in markdown_files: its prompts name the options of the version run.
+        for path in markdown_files() + [os.path.join(ROOT, "docs", "benchmark.md")]:
             text = re.sub(r"```.*?```", "", read(path), flags=re.S)
             for target in re.findall(r"\]\(([^)\s]+)\)", text):
                 if re.match(r"[a-z]+:", target):
@@ -292,7 +298,7 @@ class NothingAboutTheSuite(unittest.TestCase):
                     size = len(f.read().replace(b"\r\n", b"\n"))
                 total += size
                 biggest = max(biggest, (size, name))
-        self.assertLess(total, 849500)
+        self.assertLess(total, 850900)
         self.assertLess(biggest[0], 60 * 1024, biggest[1])
 
     def test_a_copy_by_hand_takes_only_the_skill(self):
@@ -345,6 +351,26 @@ class Install(unittest.TestCase):
                        sorted(re.findall(r"`([^`]+)`", row[4])))) for row in rows)
         self.assertEqual(table, dict((name, ("~/" + found, sorted("~/" + f for f in user), sorted(project)))
                                      for name, _, found, user, project in agents))
+
+
+class Benchmark(unittest.TestCase):
+    """The README's Why use it against the benchmark's write-up it links to, so that the two can't drift apart."""
+
+    def setUp(self):
+        readme = read(os.path.join(ROOT, "README.md"))
+        self.assertEqual(readme.count("\n## Why use it\n"), 1)
+        self.section = readme[readme.index("\n## Why use it\n"):readme.index("\n## Install\n")]
+        links = [link for link in re.findall(r"\]\(([^)#\s]+)", self.section) if not re.match(r"[a-z]+:", link)]
+        self.assertEqual(len(links), 1, links)
+        self.write_up = os.path.normpath(os.path.join(ROOT, links[0]))
+
+    def test_it_links_to_a_file_in_the_repo(self):
+        self.assertTrue(self.write_up.startswith(ROOT + os.sep) and os.path.isfile(self.write_up), self.write_up)
+
+    def test_each_of_its_figures_is_in_the_write_up(self):
+        found = figures(self.section)
+        self.assertTrue(found)
+        self.assertEqual(found - figures(read(self.write_up)), set())
 
 
 class Hygiene(unittest.TestCase):
