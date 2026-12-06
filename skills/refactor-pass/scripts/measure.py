@@ -110,7 +110,12 @@ It points at code to read; it doesn't judge it. What it gets wrong:
     found, nor a C++ constructor written in its class when the class's name
     is in capitals (RE()), as a macro's would be;
   - nesting by indentation counts a continuation line (a call or literal
-    split over lines) as deeper, except inside brackets left open.
+    split over lines) as deeper, except inside brackets left open;
+  - --show's commits find a file's renames as the heatmap does, pairing a
+    commit's removed and added files all at once, where git log -L pairs
+    the one file it follows: after a file copied to two names and deleted,
+    or a move of over 1000 files that edited them, the two can follow
+    different files back.
 
 Usage:
   measure.py [options] [SCOPE ...]
@@ -150,6 +155,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter, defaultdict, deque
 from datetime import datetime
@@ -2315,41 +2321,52 @@ def lookback(repo, count, seconds):
     window when count is its -n), and the merges among them, in git log's order: each [hash, parents, committer's
     time, author, changes], changes the files a commit that isn't a merge changed, as (status, path, old path or
     None). With them, None if count were read, "all" if the history holds fewer, "time" if reading them took over
-    seconds. Read as git writes them, so that reading stops there."""
-    errors = tempfile.TemporaryFile()
-    process = subprocess.Popen(["git", "-C", repo] + LOOKBACK_LOG, stdout=subprocess.PIPE, stderr=errors,
-                               env=scoping.environment())
-    fields, found, single, stop, start = nul_fields(process.stdout), [], 0, None, time.time()
-    whole = False  # Whether git's output was read to its end.
-    try:
-        for field in fields:
-            head = field.lstrip(b"\n").decode("utf-8", "replace")
-            if COMMIT_ID.match(head):
-                if single == count or time.time() - start > seconds:
-                    stop = "time" if single < count else None
-                    break
-                parents, stamp, author = [next(fields, b"").decode("utf-8", "replace") for _ in range(3)]
-                found.append([head, parents.split(), int(stamp) if re.match(r"-?\d+\Z", stamp) else 0, author, []])
-                single += len(found[-1][1]) < 2
-            elif STATUS.match(head) and found:
-                path, old = next(fields, b""), None
-                if head[0] in "RC":
-                    old, path = path, next(fields, b"")
-                found[-1][4].append((head[0], path.decode("utf-8", "replace"),
-                                     None if old is None else old.decode("utf-8", "replace")))
-            elif head:
-                raise ValueError("git log printed something lookback doesn't read: %r" % head[:80])
-        else:
-            whole, stop = True, "all" if single < count else None
-    finally:
-        if not whole:  # Stopped before git's end: what's left isn't needed.
-            process.kill()
-        process.stdout.close()
-        ended = process.wait()
-    if whole and ended:
-        errors.seek(0)
-        raise NoHistory("git couldn't read the history: %s" % (
-            " ".join(errors.read().decode("utf-8", "replace").split()) or "it ended with %d" % ended))
+    seconds. Read as git writes them, so that reading stops there; git is stopped at seconds wherever it is, as
+    where it says nothing for a long while, and the commit it was writing is left out, as it may be cut short."""
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(["git", "-C", repo] + LOOKBACK_LOG, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=errors, env=scoping.environment())
+        stalled = []  # Whether git was stopped at seconds, wherever it was.
+        timer = threading.Timer(seconds, lambda: stalled.append(process.kill()))
+        timer.start()
+        fields, found, single, stop, start = nul_fields(process.stdout), [], 0, None, time.time()
+        whole = False  # Whether git's output was read to its end.
+        try:
+            for field in fields:
+                head = field.lstrip(b"\n").decode("utf-8", "replace")
+                if COMMIT_ID.match(head):
+                    if single == count or time.time() - start > seconds:
+                        stop = "time" if single < count else None
+                        break
+                    parents, stamp, author = [next(fields, b"").decode("utf-8", "replace") for _ in range(3)]
+                    found.append([head, parents.split(), int(stamp) if re.match(r"-?\d+\Z", stamp) else 0, author,
+                                  []])
+                    single += len(found[-1][1]) < 2
+                elif STATUS.match(head) and found:
+                    path, old = next(fields, b""), None
+                    if head[0] in "RC":
+                        old, path = path, next(fields, b"")
+                    found[-1][4].append((head[0], path.decode("utf-8", "replace"),
+                                         None if old is None else old.decode("utf-8", "replace")))
+                elif head:
+                    raise ValueError("git log printed something lookback doesn't read: %r" % head[:80])
+            else:
+                whole, stop = True, "all" if single < count else None
+        except ValueError:
+            if not stalled:  # Else it's the field git was cut short in.
+                raise
+        finally:
+            timer.cancel()
+            if not whole:  # Stopped before git's end: what's left isn't needed.
+                process.kill()
+            process.stdout.close()
+            ended = process.wait()
+        if stalled:
+            return found[:-1], "time"
+        if whole and ended:
+            errors.seek(0)
+            raise NoHistory("git couldn't read the history: %s" % (
+                " ".join(errors.read().decode("utf-8", "replace").split()) or "it ended with %d" % ended))
     return found, stop
 
 
@@ -2425,20 +2442,22 @@ def followed(commits, found, path, spans):
     whole file; found, changes()'s. Each is followed back from HEAD through each commit's change as git log -L
     follows lines: lines added or removed above it move it; a change to a line of it, or lines removed between
     two of them, changes it (any change to the file, for the whole file); a rename is followed; and at a merge, it
-    follows the first parent whose change leaves it as it was, if one does, and every parent otherwise. It stops
-    at a shallow clone's edge, a commit with no parents here and no change read. Per span, the commits that aren't
-    merges that changed it, in order; and of the whole file, the commits that added it and the renames it went
-    through, as (commit, old path, new path)."""
+    follows the first parent whose change leaves all its lines as they were, under whatever names they reach it,
+    if one does, and every parent otherwise. It stops at a shallow clone's edge, a commit with no parents here and
+    no change read. Per span, the commits that aren't merges that changed it, in order, each once; and of the whole
+    file, the commits that added it, oldest last, or none where its lines go on past the lookback by another way,
+    and the renames it went through, as (commit, old path, new path)."""
     index = dict((commit[0], k) for k, commit in enumerate(commits))
     waiting = Counter(parent for commit in commits for parent in commit[1] if parent in index)
     ready = [k for k, commit in enumerate(commits) if not waiting[commit[0]]]
     heapq.heapify(ready)
     whole = len(spans) - 1
-    changed, added, renamed = [[] for _ in spans], [], []
+    changed, added, renamed, past = [[] for _ in spans], [], [], [False]
     state = {commits[0][0]: dict(((n, path), (span,)) for n, span in enumerate(spans) if span)} if commits else {}
 
     def gather(parent, entries):
         if parent not in index or not entries:
+            past[0] = past[0] or parent is not None and any(n == whole for n, _ in entries)
             return
         mine = state.get(parent)
         if mine is None:
@@ -2461,31 +2480,38 @@ def followed(commits, found, path, spans):
         if len(sides) == 1 and not any(name in sides[0][1] for _, name in here):
             gather(sides[0][0], here)  # Nothing here changed: the lines go on as they are.
             continue
-        out = [{} for _ in sides]
+        names = defaultdict(dict)  # Per span, its lines under each name they reach this commit by.
         for (n, name), lines in here.items():
-            ways = []
-            for parent, change in sides:
-                change = change.get(name)
-                if change is None:
-                    ways.append((name, lines, False))
-                elif change[0] is None:
-                    ways.append((None, (), True))
-                    added += [sha] if n == whole and len(sides) == 1 else []
-                else:
-                    touched, before = through(change[1], lines)
-                    ways.append((change[0], before, touched or n == whole))
-                    renamed += [(sha, change[0], name)] if n == whole and change[0] != name and len(sides) == 1 \
-                        else []
-            if len(sides) == 1:
-                changed[n] += [sha] if ways[0][2] else []
-            kept = [k for k, way in enumerate(ways) if not way[2]]
-            for k in kept[:1] if kept else range(len(ways)):
-                if ways[k][1]:
-                    key = (n, ways[k][0])
-                    out[k][key] = spans_joined(out[k][key] + ways[k][1]) if key in out[k] else ways[k][1]
+            names[n][name] = lines
+        out = [{} for _ in sides]
+        for n, lines_of in names.items():
+            ways = [[] for _ in sides]  # Per parent, each name's (name there, lines there, whether changed).
+            for way, (parent, change) in zip(ways, sides):
+                for name, lines in lines_of.items():
+                    there = change.get(name)
+                    if there is None:
+                        way.append((name, lines, False))
+                    elif there[0] is None:
+                        way.append((None, (), True))
+                    else:
+                        touched, before = through(there[1], lines)
+                        way.append((there[0], before, touched or n == whole))
+            touched = [any(t for _, _, t in way) for way in ways]
+            if len(sides) == 1 and touched[0]:
+                changed[n].append(sha)
+                if n == whole:
+                    added += [sha] if any(name is None for name, _, _ in ways[0]) else []
+                    renamed += [(sha, old, new) for (old, _, _), new in zip(ways[0], lines_of)
+                                if old is not None and old != new]
+            kept = [k for k, t in enumerate(touched) if not t]
+            for k in kept[:1] if kept else range(len(sides)):
+                for name, before, _ in ways[k]:
+                    if before:
+                        key = (n, name)
+                        out[k][key] = spans_joined(out[k][key] + before) if key in out[k] else before
         for (parent, _), entries in zip(sides, out):
             gather(parent, entries)
-    return changed, added, renamed
+    return changed, [] if past[0] else added, renamed
 
 
 def day(stamp):
@@ -2617,7 +2643,7 @@ class History(object):
         facts = []
         if added:
             facts.append("It was added in %s (%s), inside the lookback, so its counts start there." % (
-                added[0][:9], day(stamps[added[0]])))
+                added[-1][:9], day(stamps[added[-1]])))
         if renamed:
             facts.append("It's followed back through its rename%s from %s." % (
                 "" if len(renamed) == 1 else "s", " and from ".join("%s in %s (%s)" % (

@@ -463,6 +463,45 @@ class Split(unittest.TestCase):
             ([repo.sha(marks[2])], [repo.sha(marks[2])]),
             (sorted(repo.sha(marks[n]) for n in (1, "side")),) * 2])
 
+    @unittest.expectedFailure
+    def test_a_file_copied_to_two_names_and_deleted(self):
+        # Known limit, which the help names: renames found as the heatmap finds them pair x.py with z.py, its exact
+        # copy, where git log -L, following f.py alone, pairs x.py with it.
+        repo = support.Repo("copied")
+        start = source(*[("f%d" % k, ["return %d" % k]) for k in range(1, 11)])
+        repo.commit("2026-01-01", "Start", {"x.py": start})
+        repo.commit("2026-01-02", "Copy x.py twice", {"z.py": start,
+                                                      "f.py": start.replace("return 1\n", "return 10\n")},
+                    delete=["x.py"])
+        repo.commit("2026-01-03", "Change f9", {"f.py": start.replace("return 9\n", "return 90\n")})
+        repo.done()
+        rows = changed_and_logged(repo.path, "f.py")
+        self.assertEqual(rows[8][1], rows[8][2])
+
+    def test_lines_that_reach_a_commit_under_two_names(self):
+        # a.py copied to b.py and changed; one branch moves a.py to x.py, the other b.py; the merge changes it
+        # otherwise than both. Each function's lines reach the copy's commit as a.py and as b.py, and it counts
+        # once, as git log -L lists it.
+        repo, marks = support.Repo("two-names"), {}
+        start = source(("f", BODY), [""], ("g", BODY))
+        marks[1] = repo.commit("2026-01-01", "Start", {"a.py": start})
+        marks[2] = repo.commit("2026-01-02", "Copy a.py, change it", {"b.py": start,
+                                                                       "a.py": start.replace("1\n", "2\n")})
+        side = repo.commit("2026-01-03", "Move a.py", rename={"a.py": "x.py"}, delete=["b.py"], branch="side",
+                           parent=marks[2])
+        repo.commit("2026-01-04", "Move b.py", rename={"b.py": "x.py"}, delete=["a.py"])
+        repo.commit("2026-01-05", "Merge", {"x.py": start.replace("1\n", "3\n")}, merge=side)
+        repo.done()
+        said, rows = listing(support.run("measure.py", "-C", repo.path, "--show", "x.py").out, "x.py")
+        self.assertEqual(rows, {"f": ("1-4", "2"), "g": ("6-9", "2")})
+        for name, ours, logged in changed_and_logged(repo.path, "x.py"):
+            self.assertEqual(ours, logged, name)
+        # The file was added twice, as a.py and as b.py: its counts start at the older. Without the first commit,
+        # its lines go on past the lookback as a.py, and it wasn't added inside it.
+        self.assertTrue(said[1].startswith("It was added in %s (2026-01-01), inside" % repo.short(marks[1])), said)
+        said = listing(support.run("measure.py", "-C", repo.path, "--show", "x.py", "--lookback", "3").out, "x.py")[0]
+        self.assertTrue(said[1].startswith("It's followed back through its renames from "), said)
+
 
 # A script run with one of measure's or scoping's functions replaced, as a bug or a slow git would have it.
 REPLACED = """
@@ -499,6 +538,15 @@ class Limits(unittest.TestCase):
         said, rows = self.run_with("measure.LOOKBACK_SECONDS = -1")
         self.assertEqual(said, ["Commits: none, as no commit could be read in -1 seconds."])
 
+    def test_git_that_says_nothing(self):
+        # A git log that writes nothing is stopped at the limit, though no commit's hash comes to look at the time.
+        said, rows = self.run_with(
+            "import types\nreal = subprocess.Popen\ndef silent(args, **options):\n    return real([sys.executable, "
+            "'-c', 'import time; time.sleep(120)'], **options)\nmeasure.subprocess = types.SimpleNamespace(Popen="
+            "silent, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired)\n"
+            "measure.LOOKBACK_SECONDS = 2")
+        self.assertEqual(said, ["Commits: none, as no commit could be read in 2 seconds."])
+
     def test_changes_that_take_too_long(self):
         said, rows = self.run_with(
             "real = scoping.git\ndef slow(repo, *args, **options):\n    if 'diff-tree' in args:\n        raise "
@@ -517,7 +565,8 @@ class Limits(unittest.TestCase):
     def test_the_help_says_it(self):
         flat = " ".join(support.run("measure.py", "--help").out.split())
         for words in ("followed back as git log -L follows them", "a merge doesn't count",
-                      "a change inside a nested function counts for it and for its parent"):
+                      "a change inside a nested function counts for it and for its parent",
+                      "find a file's renames as the heatmap does"):
             with self.subTest(words=words):
                 self.assertIn(words, flat)
 
