@@ -65,12 +65,17 @@ GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTOR
               "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 
 
+def environment():
+    """The environment every git the scripts run gets: this one, with none of GIT_PLACES."""
+    return dict((k, v) for k, v in os.environ.items() if k.upper() not in GIT_PLACES)
+
+
 def git(repo, *args, **options):
     """Run git in repo as every script here runs it, with none of GIT_PLACES; the finished process, with its
-    output as bytes. input, if given, is what git reads."""
-    env = dict((k, v) for k, v in os.environ.items() if k.upper() not in GIT_PLACES)
+    output as bytes. input, if given, is what git reads; timeout, the seconds it may take, past which it's
+    stopped and subprocess.TimeoutExpired raised."""
     return subprocess.run(["git", "-C", repo] + list(args), capture_output=True, input=options.get("input"),
-                          env=env)
+                          env=environment(), timeout=options.get("timeout"))
 
 
 # What a write to a pipe whose reader has gone fails with: EPIPE, or on Windows before Python 3.14, EINVAL.

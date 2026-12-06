@@ -336,8 +336,9 @@ def and_list(words):
 
 def asked_commits(repo, given):
     """The commits --exclude-commits names, as a map from each value to its commit's full hash; or stop, saying
-    what each value that names none is. A hash is read in any case, from its first 4 characters on, as git
-    reads one; a value can be a tag or a branch too."""
+    what each value that names none is, under the name of the script run (measure.py --show takes it too). A
+    hash is read in any case, from its first 4 characters on, as git reads one; a value can be a tag or a branch
+    too."""
     found, problems = {}, []
     for value in [v.strip() for v in given.split(",") if v.strip()]:
         hexadecimal = bool(re.match(r"[0-9a-fA-F]+\Z", value))
@@ -354,7 +355,7 @@ def asked_commits(repo, given):
                             % (value, and_list([s[:9] for s in shared])) if len(shared) > 1 else
                             "%s isn't a commit here: give a commit's hash, a tag or a branch" % value)
     if problems:
-        sys.exit("\n".join("heatmap.py: --exclude-commits %s." % p for p in problems))
+        sys.exit("\n".join("%s: --exclude-commits %s." % (os.path.basename(sys.argv[0]), p) for p in problems))
     return found
 
 
