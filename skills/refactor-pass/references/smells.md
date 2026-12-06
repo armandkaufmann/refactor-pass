@@ -201,7 +201,9 @@ The rest takes plain commands:
   cohesive. Two or more are classes waiting to get out;
 - **one function's history:** `git log -L <first>,<last>:<file>`, with the
   lines `measure.py --show` gives, lists the commits that changed those
-  lines, which its commits column counts. `git log -L :<function>:<file>`
+  lines, which its commits column counts; where the working tree changes the
+  file, `--show`'s lines are the working tree's and `git log -L` reads
+  HEAD's, and the output says so. `git log -L :<function>:<file>`
   finds a function by its name only where git's diff driver can: by
   default, a definition that starts its line, so not an indented method,
   unless the repo's `.gitattributes` gives the language a driver
