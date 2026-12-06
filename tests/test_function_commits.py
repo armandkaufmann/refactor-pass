@@ -10,7 +10,6 @@ its new name. At HEAD, core/app.py holds alpha at lines 4-7, beta 9-12, gamma 13
 import json
 import os
 import re
-import shutil
 import unittest
 
 try:
@@ -35,7 +34,8 @@ def listing(out, path):
     block = out.split("\n%s: " % path, 1)[1].split("\n\n", 1)[0].split("\n")
     at = next(k for k, line in enumerate(block) if line.split()[:1] == ["first-last"])
     counted = block[at].split()[4:5] == ["commits"]
-    return block[1:at], dict((p[-1], (p[0], p[4] if counted else None)) for p in (l.split() for l in block[at + 1:]))
+    rows = [row.split() for row in block[at + 1:]]
+    return block[1:at], dict((p[-1], (p[0], p[4] if counted else None)) for p in rows)
 
 
 def build_steps():
@@ -196,9 +196,11 @@ class Steps(unittest.TestCase):
 
 
 class Branches(unittest.TestCase):
-    """A merge: f changed before the fork and again in the merge itself, g on the side branch and h on main. A
-    merge counts for nothing, as the heatmap skips merges; the side branch's commit counts, as git log -L lists it,
-    and f's change before the fork, reached by both sides, counts once."""
+    """A merge: f changed before the fork and again in the merge itself; g on both branches, the merge keeping the
+    side branch's; and h changed the same way on both. A merge counts for nothing, as the heatmap skips merges; a
+    function's lines are followed into the first parent that has them as the merge does, as git log -L follows
+    them, so g counts the side branch's change and not main's, and h main's alone; and f's change before the fork,
+    reached by both sides, counts once."""
 
     @classmethod
     def setUpClass(cls):
@@ -211,12 +213,12 @@ class Branches(unittest.TestCase):
         marks[1] = repo.commit("2026-01-01", "Start", {"app.py": text()})
         f[1] = "x += 2"
         marks[2] = repo.commit("2026-01-02", "Change f", {"app.py": text()})
-        g[1] = "x += 3"
-        marks["side"] = repo.commit("2026-01-03", "Change g on the side", {"app.py": text()}, branch="side",
+        g[1], h[1] = "x += 3", "x += 4"
+        marks["side"] = repo.commit("2026-01-03", "Change g and h on the side", {"app.py": text()}, branch="side",
                                     parent=marks[2])
-        g[1], h[1] = "x += 1", "x += 4"
-        marks[3] = repo.commit("2026-01-04", "Change h", {"app.py": text()})
-        g[1], f[2] = "x += 3", "return x - 1"
+        g[:2] = ["x = 9", "x += 1"]
+        marks[3] = repo.commit("2026-01-04", "Change g and h", {"app.py": text()})
+        g[:2], f[2] = ["x = 1", "x += 3"], "return x - 1"
         marks["merge"] = repo.commit("2026-01-05", "Merge the side", {"app.py": text()}, merge=marks["side"])
         g[0] = "x = 5"
         marks[4] = repo.commit("2026-01-06", "Change g", {"app.py": text()})
@@ -228,13 +230,18 @@ class Branches(unittest.TestCase):
         said, rows = listing(result.out, "app.py")
         self.assertEqual(rows, {"f": ("1-4", "2"), "g": ("6-9", "3"), "h": ("11-14", "2")})
         self.assertIn("of the repo's 5 commits, its whole history,", said[0])  # The merge isn't one of them.
+        # The last 3 commits that aren't merges: g's last change, h's and the side branch's, the merge passed through.
+        rows = listing(support.run("measure.py", "-C", self.repo.path, "--show", "app.py", "--lookback", "3").out,
+                       "app.py")[1]
+        self.assertEqual(rows, {"f": ("1-4", "0"), "g": ("6-9", "2"), "h": ("11-14", "1")})
 
     def test_held_to_git_log_l_but_for_the_merge(self):
         rows = changed_and_logged(self.repo.path, "app.py")
         for name, ours, logged in rows:
             with self.subTest(function=name):
                 self.assertEqual(ours, logged)
-        self.assertEqual(rows[1][1], sorted(self.repo.sha(self.marks[n]) for n in (1, "side", 4)))
+        self.assertEqual([shas for _, shas, _ in rows[1:]], [sorted(self.repo.sha(self.marks[n]) for n in commits)
+                                                             for commits in ((1, "side", 4), (1, 3))])
         # git log -L lists the merge for f, whose lines it changed; --show counts no merge.
         logged = support.git(self.repo.path, "log", "-L1,4:app.py", "--format=%x01%H", "HEAD")
         self.assertIn("\x01" + self.repo.sha(self.marks["merge"]), logged)
@@ -364,18 +371,27 @@ class Kinds(unittest.TestCase):
         nested = ["def outer():", "    x = 1", "    def inner():", "        return 2", "    return inner"]
         js = ["function a() {", "  return 1;", "}", "", "function b() {", "  return 2;", "}"]
         rb = ["def a", "  1", "end", "", "def b", "  2", "end"]
-        odd = "src/naïve file.py"
+        odd = "src/na" + chr(0xEF) + "ve file.py"
+        slide = ["def a():", "    x = 1", "", "    if x:", "def g():", "        x = 2"]
+        tricky = ["def f():", "    x = 1", "-- a/x"]
+        ends = ["def f():"] + ["    " + line for line in BODY] + ["", "def g():", "    x = 1"]
+        algo = ["def a():", "    x = 1", "    if x:", "def g():", "        x = 2"]
 
         def files():
             return {"nested.py": "".join(line + "\n" for line in nested),
                     "crlf.py": source(("f", BODY), [""], ("g", ["return 1"])).replace("\n", "\r\n"),
                     "app.js": "".join(line + "\n" for line in js), "app.rb": "".join(line + "\n" for line in rb),
-                    odd: source(("f", BODY), [""], ("g", ["return 1"]))}
+                    odd: source(("f", BODY), [""], ("g", ["return 1"])),
+                    "slide.py": "".join(line + "\n" for line in slide), "tricky.py": "\n".join(tricky),
+                    "ends.py": "".join(line + "\n" for line in ends), "algo.py": "".join(line + "\n" for line in algo)}
 
         repo.commit("2026-01-01", "Start", files())
         nested[3], js[5], rb[1] = "        return 3", "  return 3;", "  4"
+        slide[4:4], tricky[1:] = ["def f():", "    if x:"], ["    x = 2", "++ b/y"]
+        ends[3], algo[2:] = "    return x + 1", ["        x = 2", "        x = 2", "def g():"]
         repo.commit("2026-01-02", "Change inner, b in JavaScript and a in Ruby", files())
         nested[1], js[:0], rb[:0] = "    x = 2", ["'use strict';", ""], ["# A comment.", ""]
+        ends[2:4] = ["    x += 2", "    return x + 2"]
         repo.commit("2026-01-03", "Change outer, put lines above", files())
         changed = files()
         changed["crlf.py"] = changed["crlf.py"].replace("x += 1", "x += 2")
@@ -383,7 +399,7 @@ class Kinds(unittest.TestCase):
         repo.commit("2026-01-04", "Change f", changed)
         repo.done()
         cls.result = support.run("measure.py", "-C", repo.path, *[a for p in sorted(files()) for a in ("--show", p)])
-        cls.odd = odd
+        cls.odd, cls.path = odd, repo.path
 
     def test_a_change_inside_a_nested_function_counts_for_both(self):
         self.assertEqual(listing(self.result.out, "nested.py")[1], {"outer": ("1-5", "3"), "inner": ("3-4", "2")})
@@ -397,6 +413,55 @@ class Kinds(unittest.TestCase):
 
     def test_a_name_git_quotes(self):
         self.assertEqual(listing(self.result.out, self.odd)[1], {"f": ("1-4", "2"), "g": ("6-7", "1")})
+
+    def test_lines_added_where_git_log_l_puts_them(self):
+        # f's two lines fit below a's last line or from it, which repeats f's last: git log -L's diff, which has no
+        # indent heuristic, puts them below, so a's commits don't count the one that added f.
+        self.assertEqual(listing(self.result.out, "slide.py")[1], {"a": ("1-4", "1"), "f": ("5-6", "1"),
+                                                                   "g": ("7-8", "1")})
+        self.assertEqual(re.findall("\x01(.*)", support.git(self.path, "log", "-L1,4:slide.py", "--format=%x01%s")),
+                         ["Start"])
+
+    def test_lines_of_a_change_that_read_as_its_headers(self):
+        # Lines removed and added that read -- a/x and ++ b/y, the first and last with no newline at their end.
+        self.assertEqual(listing(self.result.out, "tricky.py")[1], {"f": ("1-2", "2")})
+
+    def test_a_change_that_takes_in_lines_on_either_side(self):
+        # f's last two lines changed at once: followed back, f's lines take in the whole of that change, so the
+        # change before it to f's last line counts.
+        self.assertEqual(listing(self.result.out, "ends.py")[1], {"f": ("1-4", "3"), "g": ("6-7", "1")})
+
+    def test_by_git_log_ls_diff(self):
+        # Myers' diff, which git log -L takes whatever the config says, has g's line added in the second commit,
+        # where a patience diff has it moved from the first: the same count, of another commit.
+        self.assertEqual(listing(self.result.out, "algo.py")[1], {"a": ("1-4", "2"), "g": ("5-5", "1")})
+        rows = changed_and_logged(self.path, "algo.py")
+        self.assertEqual([ours for _, ours, _ in rows], [logged for _, _, logged in rows])
+        self.assertEqual(re.findall("\x01(.*)", support.git(self.path, "log", "-L5,5:algo.py", "--format=%x01%s")),
+                         ["Change inner, b in JavaScript and a in Ruby"])
+
+
+class Split(unittest.TestCase):
+    """A file copied to a new name and its old name deleted, on main, while a side branch changed g under the old
+    name, and the side branch merged: no commit renames it, but the merge's change from the side branch does, and
+    g is followed there, as git log -L follows it."""
+
+    def test_renamed_across_a_merge(self):
+        repo, marks = support.Repo("split"), {}
+        start = source(("f", BODY), [""], ("g", BODY))
+        changed = source(("f", BODY), [""], ("g", ["x = 2"] + BODY[1:]))
+        marks[1] = repo.commit("2026-01-01", "Start", {"a.py": start})
+        marks["side"] = repo.commit("2026-01-02", "Change g", {"a.py": changed}, branch="side", parent=marks[1])
+        marks[2] = repo.commit("2026-01-03", "Copy a.py to b.py", {"b.py": start})
+        marks[3] = repo.commit("2026-01-04", "Remove a.py", delete=["a.py"])
+        repo.commit("2026-01-05", "Merge the side", {"b.py": changed}, merge=marks["side"])
+        repo.done()
+        self.assertEqual(listing(support.run("measure.py", "-C", repo.path, "--show", "b.py").out, "b.py")[1],
+                         {"f": ("1-4", "1"), "g": ("6-9", "2")})
+        rows = changed_and_logged(repo.path, "b.py")
+        self.assertEqual([(ours, logged) for _, ours, logged in rows], [
+            ([repo.sha(marks[2])], [repo.sha(marks[2])]),
+            (sorted(repo.sha(marks[n]) for n in (1, "side")),) * 2])
 
 
 # A script run with one of measure's or scoping's functions replaced, as a bug or a slow git would have it.

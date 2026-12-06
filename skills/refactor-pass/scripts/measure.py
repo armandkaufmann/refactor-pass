@@ -135,7 +135,7 @@ them all.
 Any copy of this skill a project keeps in the repo is left out, unless a
 scope names its folder. Reads the working tree's tracked files only, but for
 Rust's test modules, which read a file a sparse checkout leaves out from
-git's index.
+git's index, and --show's commits, which read the history.
 
 Examples:
   measure.py src tests
@@ -2383,11 +2383,11 @@ def working_change(repo, path):
     return found[1] if found and found[1].hunks else None
 
 
-def file_names(commits, path):
-    """The names the file at path had in the commits: its own, and those it was renamed from, as far back as
-    the renames go."""
+def file_names(commits, names):
+    """The names a file had in the commits: those given, and those it was renamed from, as far back as the renames
+    go."""
     renames = [(new, old) for commit in commits for status, new, old in commit[4] if status == "R"]
-    names, grew = set([path]), True
+    names, grew = set(names), True
     while grew:
         grew = False
         for new, old in renames:
@@ -2397,14 +2397,38 @@ def file_names(commits, path):
     return names
 
 
-def followed(commits, found, path, spans, edge):
+def merge_renames(repo, pairs, names):
+    """The files a merge's parents hold under other names, renamed to one of names in the merge's change, as
+    git log -L finds a file there: renames found in the whole change, as the heatmap finds them, in one git call."""
+    given = "".join("%s %s\n" % pair for pair in pairs)
+    try:
+        result = scoping.git(repo, "-c", "core.bigFileThreshold=512m", "diff-tree", "--stdin", "-r", "-z",
+                             "--name-status", "-M", "-l1000", input=given.encode(), timeout=CHANGES_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise NoHistory("reading the renames in the lookback's merges took over %d seconds; a smaller --lookback "
+                        "reads fewer" % CHANGES_SECONDS)
+    if result.returncode:
+        raise NoHistory("git couldn't read the renames in a merge: %s" % " ".join(
+            result.stderr.decode("utf-8", "replace").split()))
+    fields, found = iter(result.stdout.split(b"\0")), set()
+    for field in fields:
+        status = field.decode("utf-8", "replace")
+        if STATUS.match(status):
+            paths = [next(fields, b"").decode("utf-8", "replace") for _ in range(2 if status[0] in "RC" else 1)]
+            if status[0] == "R" and paths[1] in names:
+                found.add(paths[0])
+    return found
+
+
+def followed(commits, found, path, spans):
     """Each span's commits: spans are lines (first, last) of the file at path in HEAD, or None, the last span the
     whole file; found, changes()'s. Each is followed back from HEAD through each commit's change as git log -L
     follows lines: lines added or removed above it move it; a change to a line of it, or lines removed between
     two of them, changes it (any change to the file, for the whole file); a rename is followed; and at a merge, it
-    follows the first parent whose change leaves it as it was, if one does, and every parent otherwise. Stops at
-    a shallow clone's edge (edge). Per span, the commits that aren't merges that changed it, in order; and of the
-    whole file, the commits that added it and the renames it went through, as (commit, old path, new path)."""
+    follows the first parent whose change leaves it as it was, if one does, and every parent otherwise. It stops
+    at a shallow clone's edge, a commit with no parents here and no change read. Per span, the commits that aren't
+    merges that changed it, in order; and of the whole file, the commits that added it and the renames it went
+    through, as (commit, old path, new path)."""
     index = dict((commit[0], k) for k, commit in enumerate(commits))
     waiting = Counter(parent for commit in commits for parent in commit[1] if parent in index)
     ready = [k for k, commit in enumerate(commits) if not waiting[commit[0]]]
@@ -2432,8 +2456,6 @@ def followed(commits, found, path, spans, edge):
                     heapq.heappush(ready, index[parent])
         here = state.pop(sha, None)
         if not here:
-            continue
-        if sha in edge:
             continue
         sides = [(parent, found.get((sha, parent)) or {}) for parent in parents or [None]]
         if len(sides) == 1 and not any(name in sides[0][1] for _, name in here):
@@ -2546,15 +2568,25 @@ class History(object):
             spans = [(change.before(first, False), change.before(last, True)) for first, last in spans]
             spans = [span if span[0] <= span[1] else None for span in spans]
         commits, stop, edge, why = self.lookback()
-        names = file_names(commits, path)
-        pairs = []
-        for sha, parents, _, _, changed in commits:
-            if len(parents) > 1:
-                pairs += [(sha, parent) for parent in parents]
-            elif sha not in edge and any(new in names or old in names for _, new, old in changed):
-                pairs.append((sha, parents[0] if parents else None))
-        found_changes = changes(self.repo, pairs, names, CHANGES_SECONDS) if pairs else {}
-        changed, added, renamed = followed(commits, found_changes, path, spans, edge)
+        merges = set(c[0] for c in commits if len(c[1]) > 1)
+        names = file_names(commits, [path])
+        while True:
+            pairs = []
+            for sha, parents, _, _, changed in commits:
+                if len(parents) > 1:
+                    pairs += [(sha, parent) for parent in parents]
+                elif sha not in edge and any(new in names or old in names for _, new, old in changed):
+                    pairs.append((sha, parents[0] if parents else None))
+            found_changes = changes(self.repo, pairs, names, CHANGES_SECONDS) if pairs else {}
+            # A merge's parent that holds the file under a name no commit here renamed it from, as where one branch
+            # copied it and deleted its old name and another changed it there.
+            across = [pair for pair in pairs if pair[1] and pair[0] in merges and any(
+                found_changes[pair].get(name, (0,))[0] is None for name in names)]
+            more = merge_renames(self.repo, across, names) - names if across else set()
+            if not more:
+                break
+            names = file_names(commits, names | more)
+        changed, added, renamed = followed(commits, found_changes, path, spans)
         return spans, changed, added, renamed, change
 
     def said(self, commits, stop, edge, why, mine, added, renamed, change, new):
