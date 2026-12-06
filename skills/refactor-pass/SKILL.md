@@ -175,13 +175,18 @@ what it said, and go on without it, from `git log` and the code.
   language. `python3 <this skill's directory>/scripts/measure.py -C <repo>
   <scope ...>` puts each file in a band by its language's 70th, 80th and
   90th percentiles, and `--show <file>` each of its functions, with their
-  first and last lines. Big is the 80th or 90th band (past the catalogue's
-  floor); the 70th is worth a closer look. Where the percentiles lean on
-  one big file or function, it says so and bands by the catalogue's
-  reference points instead: `>75` or `>440` is big, `>45` or `>220` worth
-  a closer look. [Measuring](references/smells.md#measuring) says how to
-  count the rest (branches, parameters, cohesion, a function's history),
-  or to use the project's linter.
+  first and last lines and `commits`, how many of the repo's last 1,000
+  commits changed each. In a busy file, look at the function that keeps
+  changing, not only the longest; a long one no recent commit changed is
+  one to leave alone unless the next change goes through it. Like the
+  heatmap's rows, the count is a lead to read, not a judgement. Big is the
+  80th or 90th band (past the catalogue's floor); the 70th is worth a
+  closer look. Where the percentiles lean on one big file or function, it
+  says so and bands by the catalogue's reference points instead: `>75` or
+  `>440` is big, `>45` or `>220` worth a closer look.
+  [Measuring](references/smells.md#measuring) says how to count the rest
+  (branches, parameters, cohesion, a function's history), or to use the
+  project's linter.
 - **Read the top two or three core files yourself.** Numbers point; reading
   decides.
 - **Review the other hot areas.** If you can run sub-agents, give two or

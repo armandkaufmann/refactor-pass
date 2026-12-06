@@ -21,9 +21,9 @@ don't run the app, its tests or its scripts. Only read files and search them
 (read-only commands such as searches, line counts, git log and git show are
 fine, and so is `python3 <absolute path to this skill's scripts/measure.py>
 -C <repo> <scope> --show <file>`, which lists a file's functions with their
-first and last lines, lengths, nesting and bands;
-`git log -L <first>,<last>:<file>` then lists the commits that changed one
-of them).
+first and last lines, lengths, nesting, bands and how many recent commits
+changed each; `git log -L <first>,<last>:<file>` then lists those commits
+for one of them).
 
 **Judge by the catalogue.** Read <absolute path to this skill's
 references/smells.md> first. Each smell there has five parts: what it felt
@@ -45,7 +45,10 @@ they last did; any test listed as changing with several of them, as a lead
 to check, not a finding; and the changes coming next, from the user, the
 project's plans or the commonest kinds in the commit messages.> A file that
 nearly every change edits, or two files that always change together, is
-where the next change will hurt. Find out why changes keep landing here. A
+where the next change will hurt. Find out why changes keep landing here:
+in a busy file, start with the function that keeps changing (measure.py's
+commits), not only the longest; a long function no recent commit changed is
+one to leave alone unless the coming change goes through it. A
 file that lists things by design (routes, config, types, translations)
 changes as entries are added: read it for the logic that isn't an entry,
 and for an entry outside its group, a duplicate, an order that matters or

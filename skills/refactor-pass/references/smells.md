@@ -182,9 +182,14 @@ reference points, shown as `>220` and `>440` for a file, `>45` and `>75`
 for a function. Nesting is measured by indentation, which tracks the
 classical complexity metrics closely (Hindle et al.) and is free in any
 language. `--show` lists one file's functions, each with its first and last
-line. It finds functions by each language's keyword or shape, so it misses
-some and miscounts a few; its `--help` says how. Read a function before
-calling it long.
+line and how many of the repo's last 1,000 commits changed its lines
+(`--lookback` sets how many): those `git log -L` lists for it there, merges
+and the commits the heatmap leaves out aside. In a busy file, read the
+function that keeps changing first, whether or not it's the longest; a long
+one no recent commit changed is one to leave alone unless the next change
+goes through it. It finds functions by each language's keyword or shape, so
+it misses some and miscounts a few; its `--help` says how. Read a function
+before calling it long.
 
 The rest takes plain commands:
 
@@ -196,11 +201,11 @@ The rest takes plain commands:
   cohesive. Two or more are classes waiting to get out;
 - **one function's history:** `git log -L <first>,<last>:<file>`, with the
   lines `measure.py --show` gives, lists the commits that changed those
-  lines. `git log -L :<function>:<file>` finds a function by its name only
-  where git's diff driver can: by default, a definition that starts its
-  line, so not an indented method, unless the repo's `.gitattributes` gives
-  the language a driver (`*.py diff=python`). Otherwise it stops with "no
-  match";
+  lines, which its commits column counts. `git log -L :<function>:<file>`
+  finds a function by its name only where git's diff driver can: by
+  default, a definition that starts its line, so not an indented method,
+  unless the repo's `.gitattributes` gives the language a driver
+  (`*.py diff=python`). Otherwise it stops with "no match";
 - **length, without the script:** `wc -l`, and `grep -n` with the
   language's function keyword for an outline, or your shell's equivalents.
   A function's length is then the gap to the next definition.
@@ -295,8 +300,9 @@ two minutes; a file's listing is a few thousand bytes (8,678 for redis's
   a variable meant by now.
 - **Count:** length, branches, deepest nesting and variables, against the
   codebase's bands (see [Measuring](#measuring)). Also: blocks with
-  a comment saying what they do, loops doing two things, and how often
-  `git log -L <first>,<last>:<file>` shows the function changing (see
+  a comment saying what they do, loops doing two things, and how often the
+  function changes: `measure.py --show`'s commits, and
+  `git log -L <first>,<last>:<file>` for which (see
   [Measuring](#measuring)).
 - **Not a smell when:** it reads top to bottom. "The key here is not function
   length but the semantic distance between what the method does and how it
@@ -438,9 +444,10 @@ far more reliably than structure.
   instrument."
 - **Count:** read the file's commit messages in the window (the heatmap's
   `--show`) and group them by the feature each is about. Many groups mean
-  many reasons to change. Within the file, `git log -L <first>,<last>:<file>`
-  per function, with the lines from `measure.py --show`, shows whether
-  separate groups of functions change for separate reasons.
+  many reasons to change. Within the file, `measure.py --show`'s commits
+  say which functions the changes land in, and
+  `git log -L <first>,<last>:<file>` per function whether separate groups
+  of them change for separate reasons.
 - **Not a smell when:** the file is a list by design (a registry, a
   changelog) where each change is one entry; or it only wires things
   together. Fowler notes it usually shows only after a few variations,

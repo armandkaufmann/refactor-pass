@@ -17,8 +17,9 @@ fix.
 
 ## What you get
 
-- **A heatmap** of git history: the files that are both busy and big, how
-  much of each was rewritten or grew, the files that keep changing
+- **A heatmap** of git history: the files that are both busy and big (and
+  in each, the functions that keep changing), how much of each was
+  rewritten or grew, the files that keep changing
   together and when they last did, and the tests that change with several
   other files, as leads to check. Housekeeping bots' commits are left out;
   coding agents' commits count. It counts the commits whose messages say
@@ -261,9 +262,10 @@ python3 skills/refactor-pass/scripts/heatmap.py -C ~/code/my-app src tests
   history; with `--checklists`, where the checklists are and the name a new
   one takes.
 - `scripts/measure.py`: how long a codebase's files and functions are,
-  against the codebase itself. It finds functions in Python, JavaScript,
-  TypeScript, Vue, Svelte, PHP, Go, Ruby, Java, C#, C, C++, Kotlin, Swift,
-  Rust and GDScript; other files get their lines only.
+  against the codebase itself, and with `--show`, how many recent commits
+  changed each of a file's functions. It finds functions in Python,
+  JavaScript, TypeScript, Vue, Svelte, PHP, Go, Ruby, Java, C#, C, C++,
+  Kotlin, Swift, Rust and GDScript; other files get their lines only.
 - `scripts/check_page.py`: checks a checklist page after an edit; with
   `--open`, opens it too, once it passes.
 
