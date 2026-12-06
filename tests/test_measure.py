@@ -148,9 +148,9 @@ class Sizes(unittest.TestCase):
         self.assertIn("src/a.py: Python, 265 code lines, band 90th, 4 functions (Python functions: 70th 75, "
                       "80th 75, 90th 80 lines)", result.out)
         rows = [line.split() for line in result.out.splitlines() if re.match(r"\s*\d+-\d+ ", line)]
-        self.assertEqual(rows, [["1-50", "50", "0", "-", "f50"], ["51-110", "60", "0", "-", "f60"],
-                                ["111-185", "75", "0", "80th", "f75"], ["186-265", "80", "1", "90th", "f80"]])
-        self.assertRegex(result.out, r"(?m)^first-last\s+lines\s+deepest\s+band\s+function$")
+        self.assertEqual(rows, [["1-50", "50", "0", "-", "1", "f50"], ["51-110", "60", "0", "-", "1", "f60"],
+                                ["111-185", "75", "0", "80th", "1", "f75"], ["186-265", "80", "1", "90th", "1", "f80"]])
+        self.assertRegex(result.out, r"(?m)^first-last\s+lines\s+deepest\s+band\s+commits\s+function$")
         self.assertNotIn("src/b.py", result.out.split("\n\n", 2)[-1])
 
     def test_show_other_kinds_of_file(self):
@@ -283,7 +283,7 @@ class Lopsided(unittest.TestCase):
     def test_show(self):
         result = support.run("measure.py", "-C", self.repo, "--show", "src/big.py")
         rows = [line.split() for line in result.out.splitlines() if re.match(r"\s*\d+-\d+ ", line)]
-        self.assertEqual(rows, [["1-100", "100", "0", ">75", "huge"], ["101-150", "50", "0", ">45", "mid"]])
+        self.assertEqual(rows, [["1-100", "100", "0", ">75", "1", "huge"], ["101-150", "50", "0", ">45", "1", "mid"]])
         self.assertIn("they lean on one function, so bands are by the reference points", result.out)
 
     def test_equal_files_lean_on_none(self):
@@ -323,7 +323,7 @@ class TestsInsideFiles(unittest.TestCase):
         self.assertIn("Set aside as tests: lines 5-72 and 75-78, 72 code lines and 3 functions compiled only for "
                       "tests (#[cfg(test)]); --keep-tests lists them.", result.out)
         rows = [line.split() for line in result.out.splitlines() if re.match(r"\s*\d+-\d+ ", line)]
-        self.assertEqual(rows, [["1-3", "3", "0", "-", "small"], ["73-74", "2", "0", "-", "after"]])
+        self.assertEqual(rows, [["1-3", "3", "0", "-", "1", "small"], ["73-74", "2", "0", "-", "1", "after"]])
 
     def test_keep_tests_measures_them(self):
         result = support.run("measure.py", "-C", self.repo, "--keep-tests", "--show", "src/lib.rs")

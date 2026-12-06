@@ -37,8 +37,21 @@ Then, per file, longest first:
             metrics closely (Hindle et al., 2008)
 
 --show FILE lists that file's functions instead: each one's first and last
-line, its code lines, deepest nesting and band. git log -L FIRST,LAST:FILE
-then lists the commits that changed that function.
+line, its code lines, deepest nesting, band and commits, how many of the
+repo's last 1000 commits (--lookback N) changed its lines, which git log -L
+FIRST,LAST:FILE then lists. Its lines are followed back as git log -L
+follows them, by the same diff: lines added or removed above it move it,
+and a change to one of its lines, or lines removed between two of them,
+changes it, so the commit that added it, or the file, counts. A rename of
+the file is followed; a commit on a merged branch counts and a merge
+doesn't count, as in the heatmap; and what the heatmap leaves out, the
+commits of housekeeping bots (--bot NAME adds one), those in
+.git-blame-ignore-revs, those recorded on the checklists and those
+--exclude-commits names, counts for nothing, though its changes still move
+the lines. A function the working tree changes is followed back to HEAD's
+lines first, and one only the working tree has is new. The output says
+what the lookback held, and why there are no counts where there are none:
+a file no commit has, a repo with none, a shallow clone's edge.
 
 Functions are found by each language's definition keyword (def, func, fn,
 fun, function, and Swift's init, deinit and subscript), operators' too
@@ -67,7 +80,8 @@ GDScript, Ruby) or by matching brackets (the rest). Files in other
 languages get lines only, and the output says which.
 
 It points at code to read; it doesn't judge it. What it gets wrong:
-  - a nested function counts in its own length and in its parent's;
+  - a nested function counts in its own length and in its parent's, and a
+    change inside a nested function counts for it and for its parent;
   - anonymous functions and lambdas aren't functions of their own: their
     lines count in the function around them, or in none at the top level;
   - a function that doesn't start a line, such as a method in an object
@@ -130,10 +144,15 @@ Examples:
 
 import argparse
 import bisect
+import heapq
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter, defaultdict, deque
+from datetime import datetime
 
 # The scope, the files left out and the tests, read the same way as heatmap.py reads them. No
 # __pycache__ is written, so a run leaves the skill's folder as it was.
@@ -2120,6 +2139,477 @@ def doubts_said(doubts):
         "; ".join("%s (%s)" % d for d in doubts[:5]), "; and %d more" % (len(doubts) - 5) if len(doubts) > 5 else "")
 
 
+# --show's commits: how many of the repo's latest commits changed each function's lines, followed back from HEAD
+# through each commit as git log -L FIRST,LAST:FILE follows them, by the diff it takes whatever the config says:
+# Myers', with no indent heuristic and no context.
+LOOKBACK = 1000
+# How long reading the lookback may take, in seconds, before it stops at the commits read so far; and how long the
+# file's changes in it may take, past which there are no counts.
+LOOKBACK_SECONDS = 15
+CHANGES_SECONDS = 30
+# git log as lookback() reads it, whatever the config says: each commit's hash, parents, committer's time and
+# author, each after a NUL; then, but for a merge, each file it changed, its status and path after a NUL, a
+# rename's old path and new, found as the heatmap finds them; the root commit's files too; no signature, notes or
+# colour, and names in UTF-8.
+LOOKBACK_LOG = ["-c", "core.bigFileThreshold=512m", "log", "-z", "--root", "-M", "-l1000", "--name-status",
+                "--no-show-signature", "--no-notes", "--no-color", "--encoding=UTF-8",
+                "--format=%x00%H%x00%P%x00%ct%x00%aN <%aE>", "HEAD"]
+# git diff-tree as changes() reads it: for each pair it's given, a commit and the parent it's diffed against, the
+# commit's hash after a NUL, even where nothing changed; then the change to the files named, with no context, by
+# git log -L's diff, read as text, renames found among the names; paths quoted as git does by default, with a/ and
+# b/; nothing converted, run or coloured.
+CHANGES = ["--literal-pathspecs", "-c", "core.bigFileThreshold=512m", "-c", "core.quotePath=true", "diff-tree",
+           "--stdin", "--always", "--root", "-r", "-p", "-U0", "--inter-hunk-context=0", "--text", "-M", "-l1000",
+           "--diff-algorithm=myers", "--no-indent-heuristic", "--no-ext-diff", "--no-textconv", "--no-color",
+           "--src-prefix=a/", "--dst-prefix=b/", "--format=%x00%H"]
+# git diff-index as working_change() reads it: HEAD's file against the working tree's, read as CHANGES reads a
+# change, but that a carriage return at a line's end, which a checkout can add, isn't one.
+WORKING = ["--literal-pathspecs", "-c", "core.bigFileThreshold=512m", "-c", "core.quotePath=true", "diff-index",
+           "-p", "-U0", "--inter-hunk-context=0", "--text", "--ignore-cr-at-eol", "--diff-algorithm=myers",
+           "--no-indent-heuristic", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/",
+           "--dst-prefix=b/", "HEAD", "--"]
+COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")  # A full hash, of SHA-1 or SHA-256.
+STATUS = re.compile(r"[ACDMRTUXB][0-9]*\Z")  # A file's status in a commit, as --name-status gives it.
+HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+class NoHistory(Exception):
+    """Why a file's functions get no commits, said in the output in place of them."""
+
+
+class Change(object):
+    """A commit's change to a file, from its hunks as git writes them with no context, (first line before, lines
+    before, first line after, lines after): where each hunk lies in the file after it, in half lines, so that line
+    x is 2x and lines removed after line x are at 2x + 1; and how many lines the hunks up to each one remove, less
+    those they add, so where a line after them was before."""
+
+    def __init__(self, hunks):
+        self.hunks, self.starts, self.ends, self.shifts = hunks, [], [], [0]
+        for _, removed, at, added in hunks:
+            self.starts.append(2 * at if added else 2 * at + 1)
+            self.ends.append(2 * (at + added - 1) if added else 2 * at + 1)
+            self.shifts.append(self.shifts[-1] + removed - added)
+
+    def touches(self, first, last):
+        """Whether it changed a line of first..last, or removed lines between two of them, as git log -L reads a
+        change to lines."""
+        k = bisect.bisect_left(self.ends, 2 * first)
+        return k < len(self.ends) and self.starts[k] <= 2 * last
+
+    def before(self, line, last):
+        """Where line was before the change. In a hunk, its first line before, or with last, its last, so lines
+        followed back take in the whole of a hunk that changed them; in lines it added, the line after them, or
+        with last, the line before."""
+        k = bisect.bisect_left(self.ends, 2 * line)
+        if k < len(self.ends) and self.starts[k] <= 2 * line:
+            before, removed = self.hunks[k][:2]
+            return (before + removed - 1 if removed else before) if last else (before if removed else before + 1)
+        return line + self.shifts[k]
+
+
+def spans_joined(spans):
+    """Spans of lines, (first, last), sorted, those that overlap or meet joined into one, as git log -L joins them."""
+    out = []
+    for first, last in sorted(spans):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], last))
+        else:
+            out.append((first, last))
+    return tuple(out)
+
+
+def through(change, spans):
+    """Spans of lines after a change, followed to before it: whether the change touched any of them, and where
+    they were, none where it added them all."""
+    touched, out = False, []
+    for first, last in spans:
+        touched = touched or change.touches(first, last)
+        first, last = change.before(first, False), change.before(last, True)
+        if first <= last:
+            out.append((first, last))
+    return touched, spans_joined(out)
+
+
+def unquoted(name):
+    """A path as git's diff writes it: in double quotes, C-style, where it holds a quote, a backslash, a control
+    character or anything past ASCII, and with a tab after it where it holds a space."""
+    if name.endswith(b"\t"):
+        name = name[:-1]
+    if len(name) < 2 or not name.startswith(b'"') or not name.endswith(b'"'):
+        return name.decode("utf-8", "replace")
+    out, body, i = bytearray(), name[1:-1], 0
+    while i < len(body):
+        if body[i:i + 1] == b"\\" and re.match(br"[0-7]{3}", body[i + 1:i + 4]):
+            out.append(int(body[i + 1:i + 4], 8) & 0xff)
+            i += 4
+        elif body[i:i + 1] == b"\\" and body[i + 1:i + 2].decode("latin-1") in ESCAPES:
+            out.append(ESCAPES[body[i + 1:i + 2].decode("latin-1")])
+            i += 2
+        else:
+            out += body[i:i + 1]
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
+def read_patch(lines, i):
+    """The changes in git's patch from lines[i] to the next commit's hash (a line that starts with a NUL) or the
+    end: ({path after: (path before, or None where the change adds the file, Change)}, where it stopped). A
+    hunk's lines are passed over by their count, so no text in them is read as more of the patch."""
+    found, section = {}, None
+
+    def close():
+        if section and section["after"] and not section["deleted"]:
+            found[section["after"]] = (None if section["added"] else section["before"] or section["after"],
+                                       Change(section["hunks"]))
+
+    while i < len(lines) and not lines[i].startswith(b"\0"):
+        line = lines[i]
+        i += 1
+        if line.startswith(b"diff --git "):
+            close()
+            section = {"before": None, "after": None, "added": False, "deleted": False, "hunks": []}
+        elif section is None:
+            continue
+        elif line.startswith(b"new file mode"):
+            section["added"] = True
+        elif line.startswith(b"deleted file mode"):
+            section["deleted"] = True
+        elif line.startswith((b"rename from ", b"--- a/", b'--- "a/')):
+            name = unquoted(line[len(b"rename from "):] if line.startswith(b"rename") else line[4:])
+            section["before"] = name if line.startswith(b"rename") else name[2:]
+        elif line.startswith((b"rename to ", b"+++ b/", b'+++ "b/')):
+            name = unquoted(line[len(b"rename to "):] if line.startswith(b"rename") else line[4:])
+            section["after"] = name if line.startswith(b"rename") else name[2:]
+        elif line.startswith(b"@@ "):
+            found_hunk = HUNK.match(line.decode("latin-1"))
+            if not found_hunk:
+                raise ValueError("git printed a hunk read_patch doesn't read: %r" % line[:80])
+            before, removed, after, added = [int(n) if n is not None else 1 for n in found_hunk.groups()]
+            section["hunks"].append((before, removed, after, added))
+            left = removed + added
+            while left and i < len(lines):  # Its lines; "\ No newline at end of file" isn't one of them.
+                left -= not lines[i].startswith(b"\\")
+                i += 1
+    close()
+    return found, i
+
+
+def nul_fields(stream):
+    """The fields of git's output, each ending with a NUL, as git writes them."""
+    rest = b""
+    while True:
+        chunk = stream.read1(65536)
+        if not chunk:
+            break
+        fields = (rest + chunk).split(b"\0")
+        rest = fields.pop()
+        for field in fields:
+            yield field
+    if rest:
+        yield rest
+
+
+def lookback(repo, count, seconds):
+    """The newest count commits that aren't merges, reachable from HEAD, as git log lists them (the heatmap's
+    window when count is its -n), and the merges among them, in git log's order: each [hash, parents, committer's
+    time, author, changes], changes the files a commit that isn't a merge changed, as (status, path, old path or
+    None). With them, None if count were read, "all" if the history holds fewer, "time" if reading them took over
+    seconds. Read as git writes them, so that reading stops there."""
+    errors = tempfile.TemporaryFile()
+    process = subprocess.Popen(["git", "-C", repo] + LOOKBACK_LOG, stdout=subprocess.PIPE, stderr=errors,
+                               env=scoping.environment())
+    fields, found, single, stop, start = nul_fields(process.stdout), [], 0, None, time.time()
+    whole = False  # Whether git's output was read to its end.
+    try:
+        for field in fields:
+            head = field.lstrip(b"\n").decode("utf-8", "replace")
+            if COMMIT_ID.match(head):
+                if single == count or time.time() - start > seconds:
+                    stop = "time" if single < count else None
+                    break
+                parents, stamp, author = [next(fields, b"").decode("utf-8", "replace") for _ in range(3)]
+                found.append([head, parents.split(), int(stamp) if re.match(r"-?\d+\Z", stamp) else 0, author, []])
+                single += len(found[-1][1]) < 2
+            elif STATUS.match(head) and found:
+                path, old = next(fields, b""), None
+                if head[0] in "RC":
+                    old, path = path, next(fields, b"")
+                found[-1][4].append((head[0], path.decode("utf-8", "replace"),
+                                     None if old is None else old.decode("utf-8", "replace")))
+            elif head:
+                raise ValueError("git log printed something lookback doesn't read: %r" % head[:80])
+        else:
+            whole, stop = True, "all" if single < count else None
+    finally:
+        if not whole:  # Stopped before git's end: what's left isn't needed.
+            process.kill()
+        process.stdout.close()
+        ended = process.wait()
+    if whole and ended:
+        errors.seek(0)
+        raise NoHistory("git couldn't read the history: %s" % (
+            " ".join(errors.read().decode("utf-8", "replace").split()) or "it ended with %d" % ended))
+    return found, stop
+
+
+def changes(repo, pairs, names, seconds):
+    """The change to the files named in each pair, a commit and the parent it's diffed against (None at the root),
+    read in one git call: per pair, read_patch's {path after: (path before or None, Change)}."""
+    given = "".join(sha + (" " + parent if parent else "") + "\n" for sha, parent in pairs)
+    try:
+        result = scoping.git(repo, *(CHANGES + ["--"] + sorted(names)), input=given.encode(), timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise NoHistory("reading this file's changes in the lookback took over %d seconds; a smaller --lookback "
+                        "reads fewer" % seconds)
+    if result.returncode:
+        raise NoHistory("git couldn't read this file's changes: %s" % " ".join(
+            result.stderr.decode("utf-8", "replace").split()))
+    lines, found, i = result.stdout.split(b"\n"), {}, 0
+    for sha, parent in pairs:
+        if i >= len(lines) or lines[i] != b"\0" + sha.encode():
+            raise ValueError("git diff-tree printed no change for %s where changes expected one" % sha)
+        found[(sha, parent)], i = read_patch(lines, i + 1)
+    return found
+
+
+def working_change(repo, path):
+    """The working tree's change to the file at path against HEAD, as a Change, or None where there's none."""
+    result = scoping.git(repo, *(WORKING + [path]))
+    if result.returncode:
+        raise NoHistory("git couldn't compare the file with HEAD: %s" % " ".join(
+            result.stderr.decode("utf-8", "replace").split()))
+    found = read_patch(result.stdout.split(b"\n"), 0)[0].get(path)
+    return found[1] if found and found[1].hunks else None
+
+
+def file_names(commits, path):
+    """The names the file at path had in the commits: its own, and those it was renamed from, as far back as
+    the renames go."""
+    renames = [(new, old) for commit in commits for status, new, old in commit[4] if status == "R"]
+    names, grew = set([path]), True
+    while grew:
+        grew = False
+        for new, old in renames:
+            if new in names and old not in names:
+                names.add(old)
+                grew = True
+    return names
+
+
+def followed(commits, found, path, spans, edge):
+    """Each span's commits: spans are lines (first, last) of the file at path in HEAD, or None, the last span the
+    whole file; found, changes()'s. Each is followed back from HEAD through each commit's change as git log -L
+    follows lines: lines added or removed above it move it; a change to a line of it, or lines removed between
+    two of them, changes it (any change to the file, for the whole file); a rename is followed; and at a merge, it
+    follows the first parent whose change leaves it as it was, if one does, and every parent otherwise. Stops at
+    a shallow clone's edge (edge). Per span, the commits that aren't merges that changed it, in order; and of the
+    whole file, the commits that added it and the renames it went through, as (commit, old path, new path)."""
+    index = dict((commit[0], k) for k, commit in enumerate(commits))
+    waiting = Counter(parent for commit in commits for parent in commit[1] if parent in index)
+    ready = [k for k, commit in enumerate(commits) if not waiting[commit[0]]]
+    heapq.heapify(ready)
+    whole = len(spans) - 1
+    changed, added, renamed = [[] for _ in spans], [], []
+    state = {commits[0][0]: dict(((n, path), (span,)) for n, span in enumerate(spans) if span)} if commits else {}
+
+    def gather(parent, entries):
+        if parent not in index or not entries:
+            return
+        mine = state.get(parent)
+        if mine is None:
+            state[parent] = entries
+            return
+        for key, lines in entries.items():
+            mine[key] = spans_joined(mine[key] + lines) if key in mine else lines
+
+    while ready:
+        sha, parents = commits[heapq.heappop(ready)][:2]
+        for parent in parents:
+            if parent in index:
+                waiting[parent] -= 1
+                if not waiting[parent]:
+                    heapq.heappush(ready, index[parent])
+        here = state.pop(sha, None)
+        if not here:
+            continue
+        if sha in edge:
+            continue
+        sides = [(parent, found.get((sha, parent)) or {}) for parent in parents or [None]]
+        if len(sides) == 1 and not any(name in sides[0][1] for _, name in here):
+            gather(sides[0][0], here)  # Nothing here changed: the lines go on as they are.
+            continue
+        out = [{} for _ in sides]
+        for (n, name), lines in here.items():
+            ways = []
+            for parent, change in sides:
+                change = change.get(name)
+                if change is None:
+                    ways.append((name, lines, False))
+                elif change[0] is None:
+                    ways.append((None, (), True))
+                    added += [sha] if n == whole and len(sides) == 1 else []
+                else:
+                    touched, before = through(change[1], lines)
+                    ways.append((change[0], before, touched or n == whole))
+                    renamed += [(sha, change[0], name)] if n == whole and change[0] != name and len(sides) == 1 \
+                        else []
+            if len(sides) == 1:
+                changed[n] += [sha] if ways[0][2] else []
+            kept = [k for k, way in enumerate(ways) if not way[2]]
+            for k in kept[:1] if kept else range(len(ways)):
+                if ways[k][1]:
+                    key = (n, ways[k][0])
+                    out[k][key] = spans_joined(out[k][key] + ways[k][1]) if key in out[k] else ways[k][1]
+        for (parent, _), entries in zip(sides, out):
+            gather(parent, entries)
+    return changed, added, renamed
+
+
+def day(stamp):
+    """A commit's local date, as the heatmap writes it, or ? for a time this system can't show."""
+    try:
+        return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError):
+        return "?"
+
+
+def bot_name(text):
+    """--bot's type, the heatmap's."""
+    import heatmap
+    return heatmap.bot_name(text)
+
+
+class History(object):
+    """What --show's commits read of the repo's history, once for every file shown: the lookback, the commits in
+    it that count for nothing, as the heatmap leaves them out, and a shallow clone's edge."""
+
+    def __init__(self, repo, start, count, asked, bots):
+        self.repo, self.start, self.count, self.asked, self.bots = repo, start, count, asked, bots
+        self.head = scoping.git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode == 0
+        self.read = None
+
+    def lookback(self):
+        """The lookback's commits, why it stopped where it did (lookback()'s), the shallow clone's edge, and the
+        commits that count for nothing, each with why."""
+        if self.read is None:
+            import heatmap  # Its own readings of the commits it leaves out.
+            commits, stop = lookback(self.repo, self.count, LOOKBACK_SECONDS)
+            known = scoping.facts(self.start)
+            places = (known["git_dir"], known["common"], known["shallow"])
+            edge = heatmap.shallow_edge(self.repo, places)
+            singles = [c for c in commits if len(c[1]) < 2 and c[0] not in edge]
+
+            def matching(prefixes):
+                whole = set(p for p in prefixes if len(p) >= 40)
+                short = [p for p in prefixes if len(p) < 40]
+                return set(c[0] for c in singles if c[0] in whole or any(c[0].startswith(p) for p in short))
+
+            asked = set(self.asked) & set(c[0] for c in singles)
+            listed = matching(heatmap.ignore_revs(self.repo)) - asked
+            pages = heatmap.checklist_pages(heatmap.checklist_places(self.repo, places)[1])
+            recorded = matching(set(sha for _, _, sha in heatmap.checklist_commits(pages)[0])) - asked - listed
+            bots = set(c[0] for c in singles if heatmap.HOUSEKEEPING.search(c[3]) or any(
+                n in c[3].lower() for n in self.bots)) - asked - listed - recorded
+            why = dict([(sha, "asked") for sha in asked] + [(sha, "listed") for sha in listed] +
+                       [(sha, "recorded") for sha in recorded] + [(sha, "bot") for sha in bots])
+            self.read = commits, stop, edge, why
+        return self.read
+
+    def of(self, path, text, found, tracked):
+        """--show's commits for a file whose working tree's text is text and functions found: per function, how
+        many of the lookback's commits changed it, or None for one only the working tree has; and the lines that
+        say what they count. Raises NoHistory saying why there are none."""
+        spans, changed, added, renamed, change = self.changed(path, text, found, tracked)
+        commits, stop, edge, why = self.lookback()
+        counts = [None if span is None else sum(1 for sha in shas if sha not in why)
+                  for span, shas in zip(spans, changed)]
+        return counts[:-1], self.said(commits, stop, edge, why, set(changed[-1]), added, renamed, change,
+                                      None in counts[:-1])
+
+    def changed(self, path, text, found, tracked):
+        """The commits that changed each function of a file, those left out included, of which of() counts the
+        rest: its functions' lines in HEAD, and the whole file's last, each None where HEAD has none of it; per
+        span, the commits that changed it; and followed()'s commits that added the file and renames, and the
+        working tree's change, if any."""
+        if not self.head:
+            raise NoHistory("the repo has no commits yet")
+        entry = scoping.run(self.repo, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path) or ""
+        if not entry.endswith("\t%s\0" % path):
+            raise NoHistory("git tracks it, but no commit has it yet" if tracked else "git doesn't track it")
+        if entry.split(" ", 1)[0] in scoping.NOT_FILES:
+            raise NoHistory("HEAD holds it as a symbolic link or a submodule, not as a file")
+        change = working_change(self.repo, path)
+        spans = [(first, last) for _, first, last, _, _ in found] + [
+            (1, max(1, text.count("\n") + (not text.endswith("\n"))))]  # The whole file, as git counts its lines.
+        if change:  # The working tree's lines, followed back to HEAD's.
+            spans = [(change.before(first, False), change.before(last, True)) for first, last in spans]
+            spans = [span if span[0] <= span[1] else None for span in spans]
+        commits, stop, edge, why = self.lookback()
+        names = file_names(commits, path)
+        pairs = []
+        for sha, parents, _, _, changed in commits:
+            if len(parents) > 1:
+                pairs += [(sha, parent) for parent in parents]
+            elif sha not in edge and any(new in names or old in names for _, new, old in changed):
+                pairs.append((sha, parents[0] if parents else None))
+        found_changes = changes(self.repo, pairs, names, CHANGES_SECONDS) if pairs else {}
+        changed, added, renamed = followed(commits, found_changes, path, spans, edge)
+        return spans, changed, added, renamed, change
+
+    def said(self, commits, stop, edge, why, mine, added, renamed, change, new):
+        """The lines that say what a file's commits count: the lookback, and as needed, where the file was added or
+        renamed in it, the commits that changed it left out, and the working tree's change."""
+        singles = [c for c in commits if len(c[1]) < 2 and c[0] not in edge]
+        stamps = dict((c[0], c[2]) for c in commits)
+        if not singles:
+            raise NoHistory("no commit could be read in %d seconds" % LOOKBACK_SECONDS if stop == "time" else
+                            "the lookback holds no commit but where this shallow clone's history stops, which "
+                            "looks as if it adds every file: `git fetch --unshallow` fetches the rest")
+        n, shallow = len(singles), [c for c in commits if c[0] in edge]
+        many = "%d commit%s" % (n, "" if n == 1 else "s")
+        counted = sum(1 for sha in mine if sha not in why)
+        lines = ["Commits: %s, %s (%s) back to %s (%s), those that changed each function's lines, followed back as "
+                 "git log -L FIRST,LAST:FILE follows them; %s of them changed this file." % (
+                     "of the repo's last %s" % many if stop is None else
+                     "of the repo's last %s, as many of the %d asked as could be read in %d seconds" % (
+                         many, self.count, LOOKBACK_SECONDS) if stop == "time" else
+                     "of the %s this shallow clone holds, fewer than the %d asked" % (many, self.count)
+                     if shallow else "of the repo's %s, its whole history, fewer than the %d asked" % (
+                         many, self.count),
+                     singles[0][0][:9], day(singles[0][2]), singles[-1][0][:9], day(singles[-1][2]),
+                     counted or "none")]
+        if shallow:
+            lines[0] += " This is a shallow clone, so its history stops at %s (%s): `git fetch --unshallow` fetches " \
+                        "the rest." % (shallow[0][0][:9], day(shallow[0][2]))
+        facts = []
+        if added:
+            facts.append("It was added in %s (%s), inside the lookback, so its counts start there." % (
+                added[0][:9], day(stamps[added[0]])))
+        if renamed:
+            facts.append("It's followed back through its rename%s from %s." % (
+                "" if len(renamed) == 1 else "s", " and from ".join("%s in %s (%s)" % (
+                    old, sha[:9], day(stamps[sha])) for sha, old, _ in renamed)))
+        if facts:
+            lines.append(" ".join(facts))
+        left = Counter(why[sha] for sha in mine if sha in why)
+        if left:
+            import heatmap
+            bots = Counter(c[3].rsplit(" <", 1)[0] for c in commits if c[0] in mine and why.get(c[0]) == "bot")
+            kinds = (("asked", "asked"), ("listed", "in .git-blame-ignore-revs"),
+                     ("recorded", "recorded on refactor checklists"),
+                     ("bot", "by housekeeping bots (%s)" % ", ".join(
+                         "%s %d" % (heatmap.printable(name), k) for name, k in bots.most_common())))
+            lines.append("Left out of the counts, as the heatmap leaves them out, though their changes still move "
+                         "the lines: of this file's commits, %s." % ", ".join(
+                             "%d %s" % (left[kind], words) for kind, words in kinds if left[kind]))
+        if change:
+            lines.append("The working tree changes this file: each function is followed back to HEAD's lines "
+                         "through that change, which counts for none%s; git log -L reads HEAD's lines." % (
+                             ", and new marks one only the working tree has" if new else ""))
+        return lines
+
+
 def main():
     scoping.safe_output()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
@@ -2141,19 +2631,38 @@ def main():
                         help="measure test files, and the tests inside files, like the rest")
     parser.add_argument("--top", type=scoping.count(0), default=25, help="files to print (default 25)")
     parser.add_argument("--show", action="append", default=[], metavar="FILE",
-                        help="list this file's functions, with the first and last line of each for git log -L, "
-                             "instead of the table of files")
+                        help="list this file's functions, with the first and last line of each for git log -L and "
+                             "how many recent commits changed it, instead of the table of files")
+    parser.add_argument("--lookback", type=scoping.count(1), metavar="N",
+                        help="with --show, the commits counted: the repo's latest N that aren't merges (default %d)"
+                             % LOOKBACK)
+    parser.add_argument("--exclude-commits", metavar="SHAS",
+                        help="with --show, commits that count for nothing, as the heatmap's --exclude-commits leaves "
+                             "them out: comma-separated, each a hash (7 or more characters, any case), a tag or a "
+                             "branch")
+    parser.add_argument("--bot", action="append", default=[], metavar="NAME", type=bot_name,
+                        help="with --show, another bot whose commits count for nothing, those whose author's name or "
+                             "email holds NAME, in any case, as the heatmap's --bot leaves them out")
     parser.add_argument("--list-tests", action="store_true",
                         help="list the files in the scope set aside as tests, each with why, instead of the table")
     args = parser.parse_args()
     if args.list_tests and args.show:
         parser.error("--list-tests lists the test files instead of the table, and --show lists a file's functions: "
                      "give one or the other")
+    for given, flag, example in ((args.lookback, "--lookback", "N"), (args.exclude_commits, "--exclude-commits",
+                                                                      "SHAS"), (args.bot, "--bot", "NAME")):
+        if given and not args.show:
+            parser.error("%s goes with --show: --show FILE %s %s" % (flag, flag, example))
 
     repo = scoping.toplevel(args.repo)
     tracked = scoping.tracked_files(repo)
     if not tracked:
         sys.exit("%s tracks no files yet, so there's nothing to measure." % os.path.basename(repo))
+    history = None
+    if args.show:
+        import heatmap  # The heatmap's reading of --exclude-commits, which stops on one that names no commit.
+        asked = heatmap.asked_commits(repo, args.exclude_commits or "").values()
+        history = History(repo, args.repo, args.lookback or LOOKBACK, asked, [n.lower() for n in args.bot])
     args.scope = scoping.resolve(args.repo, repo, args.scope, tracked)
     patterns = scoping.DEFAULT_IGNORE + args.ignore
     shows = [scoping.show_path(args.repo, repo, p, tracked) for p in args.show]
@@ -2186,6 +2695,7 @@ def main():
 
     measured, failed, unreadable, missing = {}, [], [], []
     within = {}  # Per file, the tests inside it that are set aside (functions' set_aside), where it has any.
+    texts = {}  # The text of each file shown, whose functions' lines are followed back through the history.
     for path in sorted(set(paths + shows)):
         full = os.path.join(repo, path)
         if not os.path.isfile(full):
@@ -2199,6 +2709,8 @@ def main():
         if b"\0" in data[:8000]:  # Binary, by git's own test.
             continue
         text = data.decode("utf-8", errors="replace")
+        if path in shows:
+            texts[path] = text
         # The tests inside a file are set aside as test files are; a test file, shown, is measured whole.
         aside = None if args.keep_tests or scoping.is_test(path, args.test, args.not_test, modules) else []
         try:
@@ -2337,13 +2849,25 @@ def main():
                       "(#[cfg(test)]); --keep-tests lists them." % (
                           spans[0] if len(spans) == 1 else ", ".join(spans[:-1]) + " and " + spans[-1],
                           sum(part[2] for part in parts), count, "" if count == 1 else "s"))
+            # How many of the lookback's commits changed each function, or why there are no counts.
+            try:
+                counts, said = history.of(path, texts[path], found, path in tracked)
+            except NoHistory as e:
+                counts, said = None, ["Commits: none, as %s." % e]
+            except Exception:  # As where finding a file's functions fails: the listing comes out anyway.
+                counts, said = None, ["Commits: counting them failed, so there are none. That's a bug in measure.py, "
+                                      "and this file would help fix it."]
+            for line in said:
+                print(line)
             # The first and last lines, as git log -L FIRST,LAST:FILE takes them.
             spans = ["%d-%d" % (f[1], f[2]) for f in found]
             width = max([len("first-last")] + [len(s) for s in spans])
-            print("%*s %6s %8s %5s  function" % (width, "first-last", "lines", "deepest", "band"))
-            for span, (name, first, last, length, deepest) in zip(spans, found):
-                print("%*s %6d %8d %5s  %s" % (width, span, length, deepest,
-                                               function_band(language, length) or "-", name))
+            print("%*s %6s %8s %5s%s  function" % (width, "first-last", "lines", "deepest", "band",
+                                                   "" if counts is None else " %8s" % "commits"))
+            for k, (span, (name, first, last, length, deepest)) in enumerate(zip(spans, found)):
+                print("%*s %6d %8d %5s%s  %s" % (width, span, length, deepest, function_band(language, length) or "-",
+                                                 "" if counts is None else " %8s" % (
+                                                     "new" if counts[k] is None else counts[k]), name))
             print()
         return
 

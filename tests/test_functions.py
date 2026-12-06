@@ -74,7 +74,7 @@ class Samples(unittest.TestCase):
         repo.done()
         result = support.run("measure.py", "-C", repo.path, "--show", "Main.cs")
         self.assertIn("Main.cs: C#, 3 code lines, band -, 1 functions", result.out)
-        self.assertRegex(result.out, r"(?m)^\s*1-3\s+3\s+0\s+-\s+Main$")
+        self.assertRegex(result.out, r"(?m)^\s*1-3\s+3\s+0\s+-\s+1\s+Main$")
 
     def test_cpp_by_its_other_extensions(self):
         # Templates' and inline definitions, and modules; an .inl is C++ as a .h is, by what its code holds.

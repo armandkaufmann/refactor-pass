@@ -868,9 +868,9 @@ class LastLineOfDefence(unittest.TestCase):
         return err, process.wait(timeout=60)
 
     def test_a_reader_that_stops_reading(self):
-        for script in ("heatmap.py", "measure.py"):
-            with self.subTest(script=script):
-                self.assertEqual(self.gone(script, "-C", self.repo)[0], "")
+        for args in (["heatmap.py"], ["measure.py"], ["measure.py", "--show", "a.py"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.gone(args[0], "-C", self.repo, *args[1:])[0], "")
 
     def test_a_reader_gone_before_the_help(self):
         for script in ("heatmap.py", "measure.py", "check_page.py"):

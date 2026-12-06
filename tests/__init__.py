@@ -4,6 +4,8 @@
                       for Python, against the ast module
   test_limits.py      the limits measure.py's help admits to, each as a test
   test_measure.py     percentiles, bands and the rest of measure.py's output
+  test_function_commits.py  measure.py --show's commits, how many recent commits changed each function, held to
+                      git log -L
   test_heatmap.py     heatmap.py's columns, window and scopes
   test_modules.py     Rust's test modules in files of their own, known by the mod declarations that bring them
                       in, set aside by both scripts
